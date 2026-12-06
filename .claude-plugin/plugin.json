@@ -1,0 +1,62 @@
+{
+  "name": "gearshift",
+  "version": "0.3.0",
+  "description": "Gearshift, by Exapt (unofficial mod for Claude Code): see if finishing faster is worth the cost with Hurry, and every session at a glance as needs you, working or done.",
+  "author": {
+    "name": "Exapt",
+    "url": "https://www.TryExapt.com"
+  },
+  "homepage": "https://www.TryExapt.com",
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "engines": {
+    "claude-code": ">=2.1.335"
+  },
+  "userConfig": {
+    "autoSwitchModel": {
+      "type": "boolean",
+      "title": "Switch models by itself",
+      "description": "Put each session on the model Gearshift recommends, without asking. Off: it recommends and you press the button.",
+      "default": false
+    },
+    "autoResume": {
+      "type": "boolean",
+      "title": "Restart cut-off sessions after a quit",
+      "description": "After you reopen Claude, tell sessions the quit cut off to carry on. Off: their cards offer a Restart it button.",
+      "default": false
+    },
+    "askStepMinutes": {
+      "type": "boolean",
+      "title": "Ask Claude for step times",
+      "description": "Adds one line to Claude's instructions asking for a minutes estimate on each step, for a better time left.",
+      "default": false
+    },
+    "askStatusLine": {
+      "type": "boolean",
+      "title": "Ask Claude for a status line",
+      "description": "Adds one line to Claude's instructions asking it to end each reply with a short Status line Gearshift reads.",
+      "default": true
+    },
+    "scheduledTitles": {
+      "type": "string",
+      "title": "Scheduled task titles",
+      "description": "Session titles to fold under Automatic checks, separated by |. Titles shared by 3 or more open sessions are found by themselves.",
+      "default": ""
+    },
+    "aiReads": {
+      "type": "boolean",
+      "title": "Quick AI reads",
+      "description": "Small, cheap model calls on your Claude account: where an old session stands, rough time left and the best model. Off: no model calls.",
+      "default": true
+    },
+    "debugTools": {
+      "type": "boolean",
+      "title": "Debugging tools",
+      "description": "Adds two tools (status, open_test) that Claude can call to check the panel. Off for normal use.",
+      "default": false
+    }
+  },
+  "network": {
+    "hosts": []
+  }
+}

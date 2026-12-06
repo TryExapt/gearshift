@@ -1,0 +1,13 @@
+{
+  "name": "gearshift",
+  "owner": {
+    "name": "Exapt"
+  },
+  "description": "Gearshift, an unofficial mod for Claude Code by Exapt.",
+  "plugins": [
+    {
+      "name": "gearshift",
+      "source": "./"
+    }
+  ]
+}
