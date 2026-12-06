@@ -28,7 +28,6 @@ No more digging through tabs to find the one that needs you.
 Gearshift reads what each session is doing and recommends the model that fits it, with a one-line reason and a button to switch. It never switches by itself unless you turn that on in the settings.
 
 ![Gearshift panel](docs/screenshot.png)
-<!-- Screenshot placeholder: add docs/screenshot.png -->
 
 ## Install
 
