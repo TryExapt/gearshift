@@ -30,7 +30,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 63
+const CODE_VERSION = 64
 // v18 (Nov 29, 2026): Go faster and Fable buttons on running cards.
 // One click switches the session itself (the app may ask "Allow?" once).
 const GET = 'mcp__ccd_session_mgmt__get_session'
@@ -486,7 +486,10 @@ function isNothing(forYou: string): boolean {
 // quiet this long has really stopped, so it goes to "needs" (open it to check).
 const STALE_WORKING_MS = 30 * 60000
 function isStaleWorking(s: { isRunning: boolean; lastActivityAt?: string }, status: string): boolean {
-  if (s.isRunning || !/still working|waiting on (?!you)\S/i.test(status)) return false
+  // v64 (Dec 6, 2026): only "still working" goes stale. "Waiting on Google" or on
+  // another session can last hours or days by design (the 9 AM / 5 PM watchers)
+  // and is nothing for the user to answer.
+  if (s.isRunning || !/still working/i.test(status)) return false
   const t = Date.parse(s.lastActivityAt ?? '')
   return Number.isFinite(t) && Date.now() - t > STALE_WORKING_MS
 }
@@ -504,7 +507,7 @@ function bucketOf(s: { isRunning: boolean; isArchived: boolean; lastActivityAt?:
   if (/^archive (this|it)\b/i.test(forYou.trim())) return 'done'
   if (!isNothing(forYou)) return 'needs'
   if (/still working/i.test(status)) return isStaleWorking(s, status) ? 'needs' : 'working'
-  if (/waiting on (?!you)\S/i.test(status)) return isStaleWorking(s, status) ? 'needs' : 'working'
+  if (/waiting on (?!you)\S/i.test(status)) return 'working'
   void hasRecap
   return 'needs'
 }

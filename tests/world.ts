@@ -3,7 +3,7 @@
 // small stand-in for the Claude app (its session list and its speed switches).
 import { mock } from 'claude-code/testing'
 
-export const CODE = 63
+export const CODE = 64
 // Settings with every automatic action on: how the panel worked up to v57, and
 // how its owner's own copy is set. A new install starts from DEFAULTS instead.
 export const ALL_ON = { autoSwitchModel: true, autoResume: true, askStepMinutes: true, askStatusLine: false, scheduledTitles: 'Daily digest|Reply check', aiReads: true }
