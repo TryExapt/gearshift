@@ -30,7 +30,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 62
+const CODE_VERSION = 63
 // v18 (Nov 29, 2026): Go faster and Fable buttons on running cards.
 // One click switches the session itself (the app may ask "Allow?" once).
 const GET = 'mcp__ccd_session_mgmt__get_session'
@@ -468,8 +468,13 @@ function waitingOnUserNow(fullTranscript: string): boolean {
   return last !== undefined && WAIT_RE.test(last)
 }
 
+// v63 (Dec 6, 2026): "Nothing right now." followed by a note ("Nothing right
+// now. Re-uploading comes after I report back.") is still nothing for the
+// user. Before, only the bare words counted, so those cards said "need you"
+// with an Answer it button and "What to do: Nothing right now".
+const NOTHING_RE = /^[\s*_`>-]*(nothing|none)( (right now|for now|yet|at the moment|to do))?(\s*[.!;,:—–-]|\s*$)/i
 function isNothing(forYou: string): boolean {
-  return forYou === '' || /^nothing( right now)?\.?$/i.test(forYou)
+  return forYou.trim() === '' || NOTHING_RE.test(forYou)
 }
 
 // v15 (Nov 29, 2026): exactly three buckets, the same three as the
@@ -882,7 +887,7 @@ function pill(r: SessionRow): { text: string; color: string } {
 function detail(r: SessionRow): string {
   if (r.bucket === 'needs') {
     if (!isNothing(r.forYou)) return r.forYou
-    if (/waiting on you|waiting for you/i.test(r.status)) return r.status.replace(/^⏳\s*/, '')
+    if (/waiting on you|waiting for you/i.test(r.status)) return 'Claude asked you something in it. Open it to answer.'
     if (isStaleWorking(r, r.status)) return /still working/i.test(r.status) ? 'It said it was still working but has gone quiet. Open it to check.' : `It was waiting on ${waitingOnOther(r)} and has gone quiet. Open it to check.`
     if (!r.hasRecap) return "It hasn't said where it stands. Open it to check."
     return 'It stopped before finishing. Open it to check.'

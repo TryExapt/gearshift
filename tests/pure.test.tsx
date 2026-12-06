@@ -30,12 +30,18 @@ test('buckets: every session lands in exactly one of needs / working / done', as
     ['waiting on someone else, recent', s(), '', '⏳ Not yet: waiting on Google', true, false, 'working'],
     ['waiting on someone else, quiet 45 min', s({ lastActivityAt: longAgo() }), '', '⏳ Not yet: waiting on Google', true, false, 'needs'],
     ['stopped with no recap at all', s(), '', '', false, false, 'needs'],
+    // v63: "Nothing right now." plus a note is still nothing for the user.
+    ['nothing right now plus a note, still working', s(), 'Nothing right now. Re-uploading comes after I report back.', '⏳ Not yet: Claude is still working on the re-voice batch', true, false, 'working'],
+    ['nothing right now plus a note, waiting on others', s(), 'Nothing right now. Short 9 is waiting on you, but its question is in its own session.', '⏳ Not yet: waiting on others', true, false, 'working'],
+    ['Nothing. (short form)', s(), 'Nothing.', '⏳ Not yet: waiting on Google', true, false, 'working'],
+    ['a real to-do that mentions nothing later', s(), 'Paste the key, nothing else.', '⏳ Not yet: waiting on Google', true, false, 'needs'],
+    ['a word that only starts with nothing', s(), 'Nothingburger check: paste the key.', '', true, false, 'needs'],
   ]
   for (const [name, sess, forYou, status, hasRecap, waitingNow, want] of cases) {
     const got = I.bucketOf(sess, forYou, status, hasRecap, waitingNow)
     if (got !== want) throw new Error(`${name}: expected ${want}, got ${got}`)
   }
-  expect(cases.length).toBe(14)
+  expect(cases.length).toBe(19)
 })
 
 test('recap reading: only what Claude said after the user last wrote counts', async () => {
