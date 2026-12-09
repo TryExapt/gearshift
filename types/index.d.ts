@@ -4,6 +4,8 @@ export type SessionRow = {
   link: string
   lastActivityAt: string
   isRunning: boolean
+  // v68: the app's own sidebar state (working, needs_input, idle…)
+  appState?: string
   isArchived: boolean
   isPinned: boolean
   group: string

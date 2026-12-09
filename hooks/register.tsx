@@ -30,7 +30,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 67
+const CODE_VERSION = 68
 // v18 (Nov 29, 2026): Go faster and Fable buttons on running cards.
 // One click switches the session itself (the app may ask "Allow?" once).
 const GET = 'mcp__ccd_session_mgmt__get_session'
@@ -494,9 +494,14 @@ function isStaleWorking(s: { isRunning: boolean; lastActivityAt?: string }, stat
   return Number.isFinite(t) && Date.now() - t > STALE_WORKING_MS
 }
 
-function bucketOf(s: { isRunning: boolean; isArchived: boolean; lastActivityAt?: string }, forYou: string, status: string, hasRecap: boolean, waitingNow = false): string {
+// v68 (Dec 9, 2026: "It's saying to answer it, but it's running"):
+// the app's own sidebar state wins over any guess. "needs_input" (a question
+// card or an approval is open) is needs you; "working" is working, so an old
+// "waiting on you" line or a quick AI read can never mark a running session.
+function bucketOf(s: { isRunning: boolean; isArchived: boolean; lastActivityAt?: string; appState?: string }, forYou: string, status: string, hasRecap: boolean, waitingNow = false): string {
   if (s.isArchived) return 'library'
-  if (s.isRunning) return waitingNow ? 'needs' : 'working'
+  if (s.appState === 'needs_input') return 'needs'
+  if (s.isRunning || s.appState === 'working') return waitingNow ? 'needs' : 'working'
   const lower = status.toLowerCase()
   const isWaitingOnUser = /waiting on you\b/.test(lower) || lower.startsWith('waiting for you')
   if (isWaitingOnUser) return 'needs'
@@ -1896,6 +1901,9 @@ type AiRead = { at: string; state: string; forYou: string; waitingOn: string }
 const aiQueue = new Map<string, { at: string; tail: string }>()
 
 function applyAi(row: SessionRow, ai: AiRead): void {
+  // v68: a quick AI read is only for a session that has stopped. One made a
+  // moment earlier (while a question card was open) never sticks once it runs.
+  if (row.isRunning || row.appState === 'working') return
   if (ai.state === 'needs_you') {
     row.forYou = ai.forYou || 'Open it: Claude asked you something.'
     row.status = '⏳ Not yet: waiting on you'
@@ -3005,7 +3013,10 @@ async function refresh($: EngineInterface, isForced = true): Promise<void> {
             forYou = parsed.forYou
             status = parsed.status
             hasRecap = parsed.hasRecap
-            tail = hasRecap ? '' : assistantText(evText).slice(-2500)
+            // v68: only what Claude said since the user last wrote. Before, the
+            // old recap they had already answered ("⏳ Not yet: waiting on you")
+            // was in the AI read, so it said "needs you" again.
+            tail = hasRecap ? '' : sinceUser(evText).filter(p => p.startsWith('[assistant]')).join(String.fromCharCode(10)).slice(-2500)
             waitingNow = waitingOnUserNow(evText)
             did = parseDid(evText)
             if (s.isRunning) etaTails.set(String(s.sessionId), assistantText(evText).slice(-3000))
@@ -3032,17 +3043,20 @@ async function refresh($: EngineInterface, isForced = true): Promise<void> {
         }
         if (hasRecap) recaps++
       }
+      // v68: the app says a question card or approval is open right now.
+      if (s.state === 'needs_input' && !s.isArchived && isNothing(forYou)) forYou = 'Claude asked you something. Open it to answer.'
       rows.push({
         id: String(s.sessionId),
         title: String(s.title ?? 'Untitled session'),
         link: String(s.link ?? ''),
         lastActivityAt: String(s.lastActivityAt ?? ''),
         isRunning: Boolean(s.isRunning),
+        ...(typeof s.state === 'string' && s.state !== '' ? { appState: String(s.state) } : {}),
         isLive: s.live === true,
         isArchived: Boolean(s.isArchived),
         isPinned: s.pinned === true,
         group: s.group && typeof s.group === 'object' ? String(s.group.name ?? '') : '',
-        bucket: bucketOf(s, forYou, status, hasRecap, waitingNow),
+        bucket: bucketOf({ ...s, appState: typeof s.state === 'string' ? s.state : '' }, forYou, status, hasRecap, waitingNow),
         forYou,
         status,
         hasRecap,
@@ -4277,6 +4291,7 @@ export const internals = {
   DEFAULTS,
   STATUS_TEXT,
   bucketOf,
+  applyAi,
   parseRecap,
   parseDid,
   guessLeft,

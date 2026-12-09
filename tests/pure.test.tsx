@@ -350,3 +350,23 @@ test('v55: no step list -> rough guess still gives time left and what Hurry save
   expect(I.needsEta({ ...r, bucket: 'needs' })).toBe(false)
   expect(I.needsEta({ ...r, progress: row('b').progress })).toBe(false)
 })
+
+// v68 (Dec 9, 2026): "It says it needs me… but it's running." The user had
+// answered the question card; the old "waiting on you" recap and a quick AI
+// read made earlier kept the card on "needs you" while Claude was building.
+test('v68: a running session is never needs you because of an old recap or AI read', async () => {
+  const old = "## What's left\n**For you:** sign in as hello@ and confirm.\n\n⏳ Not yet: waiting on you"
+  const ev = '[user] plan it\n[assistant] ' + old + '\n[user] What questions do you have for me?\n[assistant] (called AskUserQuestion)\n[assistant] (called mcp__ccd_turn__update_plan)\n[assistant] Still building: writing the code now.'
+  expect(I.parseRecap(ev).hasRecap).toBe(false)
+  expect(I.waitingOnUserNow(ev)).toBe(false)
+  const base = { isArchived: false, lastActivityAt: new Date().toISOString() }
+  // The app says working: working, even if the session list's isRunning blinks off.
+  expect(I.bucketOf({ ...base, isRunning: false, appState: 'working' }, '', '', false)).toBe('working')
+  // The app says a question card is open: needs you, even while running.
+  expect(I.bucketOf({ ...base, isRunning: true, appState: 'needs_input' }, '', '', false)).toBe('needs')
+  // An AI read that says needs_you never sticks to a running row.
+  const row: any = { ...base, id: 'x', isRunning: true, appState: 'working', bucket: 'working', forYou: '', status: '', hasRecap: false }
+  I.applyAi(row, { at: base.lastActivityAt, state: 'needs_you', forYou: 'Approve the plan', waitingOn: '' })
+  expect(row.bucket).toBe('working')
+  expect(row.forYou).toBe('')
+})
