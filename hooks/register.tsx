@@ -30,7 +30,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 68
+const CODE_VERSION = 69
 // v18 (Nov 29, 2026): Go faster and Fable buttons on running cards.
 // One click switches the session itself (the app may ask "Allow?" once).
 const GET = 'mcp__ccd_session_mgmt__get_session'
@@ -512,12 +512,14 @@ function bucketOf(s: { isRunning: boolean; isArchived: boolean; lastActivityAt?:
   if (/^archive (this|it)\b/i.test(forYou.trim())) return 'done'
   if (!isNothing(forYou)) return 'needs'
   if (/still working/i.test(status)) return isStaleWorking(s, status) ? 'needs' : 'working'
-  if (/waiting on (?!you)\S/i.test(status)) return 'working'
+  // v69 (Dec 9, 2026: "it says working but it's actually waiting"): waiting on
+  // someone else is its own bucket, not 'working'.
+  if (/waiting on (?!you)\S/i.test(status)) return 'waiting'
   void hasRecap
   return 'needs'
 }
 
-const ORDER: Record<string, number> = { needs: 0, working: 1, done: 2 }
+const ORDER: Record<string, number> = { needs: 0, working: 1, waiting: 2, done: 3 }
 
 function ago(iso: string, now: number): string {
   return agoMs(Date.parse(iso), now)
@@ -890,7 +892,7 @@ function pill(r: SessionRow): { text: string; color: string } {
   if (r.bucket === 'needs') return { text: 'Needs you', color: C.needs }
   if (r.bucket === 'done') return { text: 'Ready to archive', color: C.done }
   const who = waitingOnOther(r)
-  if (!r.isRunning && who !== '') return { text: 'Waiting on ' + who, color: C.working }
+  if (!r.isRunning && (who !== '' || r.bucket === 'waiting')) return { text: 'Waiting on ' + who, color: C.working }
   return { text: r.isRunning ? 'Claude is working' : 'Working in the background', color: C.working }
 }
 
@@ -2374,7 +2376,7 @@ function bestPick(r: SessionRow): { want: Pick; why: string; subject: string; is
   const tip = r.fable
   const tipNow = tip !== undefined && subject !== '' && tip.step === subject ? tip : undefined
   const curPick = modelPickOf(r.speed?.model ?? '')
-  const isOpen = r.bucket === 'needs' || r.bucket === 'working'
+  const isOpen = r.bucket === 'needs' || r.bucket === 'working' || r.bucket === 'waiting'
   const want: Pick | undefined = r.bucket === 'done' ? (curPick === 'fable' ? 'opus' : undefined) : tipNow ? tipPick(tipNow) : undefined
   if (want === undefined || !(isOpen || curPick === 'fable')) return undefined
   const why = r.bucket === 'done' ? 'The work is finished, so Fable is not needed now.' : tipNow?.why || PICK_WHY[want]
@@ -3243,7 +3245,7 @@ async function toggle($: EngineInterface, id: string, isOpenNow: boolean): Promi
 
 // The count boxes are filters: pressing one shows only those sessions;
 // pressing it again (or "Show all") shows everything.
-const FILTERS = ['needs', 'working', 'done', 'hold', 'ideas', 'archived']
+const FILTERS = ['needs', 'working', 'waiting', 'done', 'hold', 'ideas', 'archived']
 async function setFilter($: EngineInterface, bucket: string): Promise<void> {
   await update($, panel, p => {
     const isOn = p.expanded['f-' + bucket] === true
@@ -3538,6 +3540,7 @@ export const register: Register = (on, options) => {
     const count = (b: string) => work.filter(r => r.bucket === b).length
     const nNeeds = count('needs')
     const nWorking = count('working')
+    const nWaiting = count('waiting')
     const nDone = count('done')
 
     // ----- Widget glance -----
@@ -3548,7 +3551,7 @@ export const register: Register = (on, options) => {
           <Text bold color={nNeeds > 0 ? C.needs : C.navy}>
             {nNeeds > 0 ? `${nNeeds} need${nNeeds === 1 ? 's' : ''} you` : 'All clear'}
           </Text>
-          <Text dimColor>{`${nWorking} working · ${nDone} ready to archive` + (holds.length > 0 ? ` · ${holds.length} on hold` : '')}</Text>
+          <Text dimColor>{`${nWorking} working · ${nWaiting} waiting · ${nDone} ready to archive` + (holds.length > 0 ? ` · ${holds.length} on hold` : '')}</Text>
           {first !== undefined && first.link !== '' && <Button key={'open-' + first.id} plain onPress={() => openSession($, first.link)}>{first.title}</Button>}
         </Box>
       )
@@ -3570,7 +3573,7 @@ export const register: Register = (on, options) => {
       const isFilled = isOn || isNeed || isReady
       return (
         <Box key={'tile-' + bucket} flexDirection="row" gap={1} flexGrow={1} flexShrink={1} paddingX={1} alignItems="center" backgroundColor={fill} borderStyle="round" borderColor={isFilled ? fill : C.line}>
-          <Text size="title" bold color={isFilled ? C.white : n === 0 ? C.caption : bucket === 'working' ? C.working : C.navy}>
+          <Text size="title" bold color={isFilled ? C.white : n === 0 ? C.caption : bucket === 'working' || bucket === 'waiting' ? C.working : C.navy}>
             {String(n)}
           </Text>
           <Button key={'tile-btn-' + bucket} plain onPress={() => setFilter($, bucket)}>
@@ -3609,6 +3612,7 @@ export const register: Register = (on, options) => {
           <Box flexDirection="row" gap={1} flexWrap="wrap">
             {countPill('needs', nNeeds, nNeeds === 1 ? 'needs you' : 'need you')}
             {countPill('working', nWorking, 'working')}
+            {countPill('waiting', nWaiting, 'waiting')}
             {countPill('done', nDone, 'ready to archive')}
           </Box>
         </Box>
@@ -3694,7 +3698,7 @@ export const register: Register = (on, options) => {
       const parts: unknown[] = []
       const notes: { text: string; color: string }[] = []
       const isFast = sp?.fast === 'on'
-      const isOpen = r.bucket === 'needs' || r.bucket === 'working'
+      const isOpen = r.bucket === 'needs' || r.bucket === 'working' || r.bucket === 'waiting'
       const subject = fableSubject(r)
       const curPick = modelPickOf(sp?.model ?? '')
       // v36: the panel switches to the best model itself; one place (bestPick)
@@ -3903,7 +3907,7 @@ export const register: Register = (on, options) => {
           )}
           {progressBlock(r)}
           {action(r)}
-          {(isDone || r.bucket === 'working') && (r.did?.length ?? 0) > 0 && (
+          {(isDone || r.bucket === 'working' || r.bucket === 'waiting') && (r.did?.length ?? 0) > 0 && (
             <Box key={'did-' + r.id} flexDirection="column" gap={0} paddingTop={1}>
               <Text size="caption" bold color={C.caption}>
                 {isDone ? 'WHAT THIS SESSION DID' : 'DONE SO FAR'}
@@ -4184,7 +4188,7 @@ export const register: Register = (on, options) => {
         {filter !== '' && (
           <Box flexDirection="row" gap={1} alignItems="center" justifyContent="space-between">
             <Text size="caption">
-              {'Showing only: ' + (filter === 'needs' ? 'need you' : filter === 'working' ? 'Claude is working' : filter === 'hold' ? 'sessions on hold' : filter === 'ideas' ? 'your Ideas folder' : filter === 'archived' ? 'archived sessions' : 'ready to archive')}
+              {'Showing only: ' + (filter === 'needs' ? 'need you' : filter === 'working' ? 'Claude is working' : filter === 'waiting' ? 'sessions waiting on someone else' : filter === 'hold' ? 'sessions on hold' : filter === 'ideas' ? 'your Ideas folder' : filter === 'archived' ? 'archived sessions' : 'ready to archive')}
             </Text>
             <Button key="show-all" variant="secondary" onPress={() => setFilter($, '')}>
               Show all

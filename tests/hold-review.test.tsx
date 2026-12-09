@@ -18,7 +18,7 @@ const iso = (ms: number) => new Date(ms).toISOString()
 const WAITING = (who: string) => `[user] go\n[assistant] ## What we did\n- Emailed the steps.\n\n## What's left\n**For you:** Nothing right now.\n**Waiting on others:** ${who}.\n\n⏳ Not yet: waiting on ${who}`
 const ASKS = "[user] go\n[assistant] ## What's left\n**For you:** Pick the logo.\n\n⏳ Not yet: waiting on you"
 const waits = (id: string, who = 'Sam', over: Record<string, unknown> = {}) =>
-  row(id, { isRunning: false, bucket: 'working', status: '⏳ Not yet: waiting on ' + who, hasRecap: true, forYou: 'Nothing right now.', progress: undefined, ...over })
+  row(id, { isRunning: false, bucket: 'waiting', status: '⏳ Not yet: waiting on ' + who, hasRecap: true, forYou: 'Nothing right now.', progress: undefined, ...over })
 const widget = async ($: any) => {
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface: 'terminal' })
   const t = (await until(ui, { type: 'Text', text: /working ·/ }))?.text
