@@ -3,7 +3,7 @@
 // small stand-in for the Claude app (its session list and its speed switches).
 import { mock } from 'claude-code/testing'
 
-export const CODE = 65
+export const CODE = 66
 // Settings with every automatic action on: how the panel worked up to v57, and
 // how its owner's own copy is set. A new install starts from DEFAULTS instead.
 export const ALL_ON = { autoSwitchModel: true, autoResume: true, askStepMinutes: true, askStatusLine: false, scheduledTitles: 'Daily digest|Reply check', aiReads: true }
@@ -239,7 +239,14 @@ export function world(on: any, opts: { store?: Record<string, unknown>; app?: { 
   })
   on('tool.call', async (_: unknown, e: any) => {
     calls.push(e)
-    return opts.app ? await opts.app.handle(e) : ({ result: { text: /set_session/.test(e.tool) ? 'Done.' : '[]' } } as any)
+    if (opts.app) return await opts.app.handle(e)
+    // With no stand-in app: switches work, and a session reports the model its
+    // row in the shared list says (nothing, if it has none).
+    if (/get_session$/.test(e.tool)) {
+      const sp = ((store.get('shared-snapshot') as any)?.rows ?? []).find((r: any) => r.id === (e.session_id ?? e.input?.session_id))?.speed
+      if (sp) return { result: { text: JSON.stringify({ model: sp.model, fastMode: { state: sp.fast === 'on' ? 'on' : 'off' } }) } } as any
+    }
+    return { result: { text: /set_session/.test(e.tool) ? 'Done.' : '[]' } } as any
   })
   const sets = (kind: 'model' | 'fast', id?: string) =>
     calls.filter(c => (kind === 'model' ? /set_session_model$/ : /set_session_fast_mode$/).test(c.tool) && (id === undefined || c.session_id === id))

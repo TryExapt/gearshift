@@ -27,7 +27,7 @@ No more digging through tabs to find the one that needs you.
 
 ## Also: the right model for each job
 
-Gearshift reads what each session is doing and recommends the model that fits it, with a one-line reason and a button to switch. It never switches by itself unless you turn that on in the settings.
+Gearshift reads what each session is doing and recommends the model that fits it, with a one-line reason and a button to switch. It never switches by itself unless you turn that on in the settings, and even then it never moves a session off Fable by itself.
 
 ![Gearshift panel](docs/screenshot.png)
 

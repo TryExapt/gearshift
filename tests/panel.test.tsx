@@ -63,7 +63,7 @@ test('speed area: best model switched for you, time left, what Hurry saves and c
     row('g', { speed: speed(FABLE, 'on') }),
     // n: on Opus, not judged yet.
     row('n', { speed: speed(OPUS) }),
-    // s: waiting on the user, routine work, on Fable -> switched to Sonnet.
+    // s: waiting on the user, routine work, on Fable -> never moved off Fable by itself.
     row('s', { isRunning: false, bucket: 'needs', progress: undefined, forYou: 'Your OK to merge pull request 86.', speed: speed(FABLE), fable: tip('sonnet', 'This work is a routine merge.', 'Your OK to merge pull request 86.') }),
     // i: finished.
     row('i', { isRunning: false, bucket: 'done', status: '✅ OK to archive', progress: undefined, speed: speed(OPUS) }),
@@ -80,10 +80,11 @@ test('speed area: best model switched for you, time left, what Hurry saves and c
   expect(w.sets('model', 'f')[0]).toMatchObject({ session_id: 'f', model: FABLE })
   expect(await ui.find({ key: 'fable-on-f' })).toBeUndefined()
   expect((await ui.find({ type: 'Text', text: /^You're on Fable because/ }))?.text).toBe("You're on Fable because it's the right model for this work (switched for you). This step plans the site design.")
-  // s: waiting on the user, switched to Sonnet; Hurry still offered.
-  await until(ui, { type: 'Text', text: /^You're on Sonnet because/ })
-  expect(w.sets('model', 's')[0]).toMatchObject({ session_id: 's', model: SONNET })
-  expect((await ui.find({ type: 'Text', text: /^You're on Sonnet because/ }))?.text).toBe("You're on Sonnet because it's the right model for this work (switched for you). This work is a routine merge.")
+  // s: stays on Fable; the card says so and offers the switch; Hurry still offered.
+  await until(ui, { type: 'Text', text: /^Staying on Fable/ })
+  expect(w.sets('model', 's')).toHaveLength(0)
+  expect((await ui.find({ type: 'Text', text: /^Staying on Fable/ }))?.text).toBe('Staying on Fable: Gearshift never moves a session off Fable by itself. If this is not design work, Sonnet would do: This work is a routine merge.')
+  expect(await ui.find({ key: 'model-on-s' })).toBeDefined()
   expect(await ui.find({ key: 'hurry-on-s' })).toBeDefined()
 
   // n: thing 1, the time left at the recommended speed; thing 2, what Hurry saves and costs.
@@ -112,8 +113,8 @@ test('speed area: best model switched for you, time left, what Hurry saves and c
   expect(await ui.find({ type: 'Text', text: 'Recommended: Sonnet. This work is routine.' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Step 4 of 6 · about 10 min left' })).toBeDefined()
 
-  // Each session was switched once; k and u never.
-  expect(w.sets('model').length).toBe(2)
+  // Only f was switched (to Fable); k, s and u never.
+  expect(w.sets('model').length).toBe(1)
   await ui.unmount()
 })
 
@@ -139,11 +140,11 @@ test('turn-off tips: finished, routine step, almost done', SLOW, async ($, on) =
   expect(await label('fast-off-j')).toBe('⚡ Turn off fast mode now')
   expect(await ui.find({ type: 'Text', text: /^Good time to turn off fast mode: the work is finished/ })).toBeDefined()
   expect(w.sets('model', 'j').length).toBe(0)
-  // k and p: on Fable, judged "not Fable" -> switched to Opus.
-  await until(ui, { type: 'Text', text: /^You're on Opus because/ })
-  expect(w.sets('model', 'k')[0]).toMatchObject({ model: OPUS })
-  expect(w.sets('model', 'p')[0]).toMatchObject({ model: OPUS })
-  expect(await ui.find({ key: 'model-on-k' })).toBeUndefined()
+  // k and p: on Fable, judged "not Fable" -> left on Fable, with a button.
+  await until(ui, { key: 'model-on-k' })
+  expect(w.sets('model', 'k')).toHaveLength(0)
+  expect(w.sets('model', 'p')).toHaveLength(0)
+  expect(await ui.find({ key: 'model-on-p' })).toBeDefined()
   // q: Fable is the best model and it is on Fable -> says so, no button.
   expect(await ui.find({ key: 'fable-on-q' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /^You're on Fable because it's the right model for this work\. This step plans the site design\./ })).toBeDefined()
