@@ -359,7 +359,10 @@ test('review: after a quit, a session on hold that was cut off is not restarted;
     { id: 'free', title: 'Not parked', events: CUT, lastActivityAt: iso(min(20)) },
     { id: 'a', title: 'Other work', isRunning: true, events: '[user] go\n[assistant] Working.' },
   ])
-  on('process.run', () => ({ value: { stdout: iso(min(5)), stderr: '', exitCode: 0, code: 0 } }) as any)
+  // "When did Claude start?" is asked one way on Windows (a date) and another on
+  // Mac and Linux (ps: how long the app has run). Both answers say 5 minutes ago.
+  const PS = '      05:00 /Applications/Claude.app/Contents/MacOS/Claude' + String.fromCharCode(10) + '      05:00 /opt/Claude/claude'
+  on('process.run', (_: unknown, e: any) => ({ value: { stdout: JSON.stringify(e).includes('etime') ? PS : iso(min(5)), stderr: '', exitCode: 0, code: 0 } }) as any)
   const w = world(on, { app, store: { 'latest-code': CODE, 'hold:held': { on: true, at: min(15) } } })
   const ui = await start($)
   await until(ui, { key: 'card-free' })
