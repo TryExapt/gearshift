@@ -26,6 +26,8 @@ export type SessionRow = {
   isIdea?: boolean
   /** v65: the user put this session on hold (it waits on someone else). */
   isHold?: boolean
+  /** v67: the user has typed in this session (a scheduled run they joined is their work). */
+  joined?: boolean
   /** v65: when it was put on hold (kept while the mark exists). */
   holdAt?: number
   /** v65: it was on hold, and something new has happened in it since. */

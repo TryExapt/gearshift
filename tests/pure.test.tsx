@@ -240,6 +240,34 @@ test('sorting: ideas and old sessions leave the work list; tiles count only work
   expect(v.autos.map(a => a.title)).toEqual(['Daily digest'])
 })
 
+test('v67: a scheduled run the user typed in is their work: counted as working, needs you or ready to archive', async () => {
+  const rows = [
+    row('busy', { title: 'Daily digest', joined: true }),
+    row('finished', { title: 'Daily digest', joined: true, isRunning: false, bucket: 'done' }),
+    row('alone', { title: 'Daily digest', isRunning: false, bucket: 'done' }),
+    row('aloneBusy', { title: 'Daily digest' }),
+  ] as any[]
+  const v = I.sortOut(rows, NOW, ['daily digest'])
+  expect(v.work.map(r => r.id).sort()).toEqual(['busy', 'finished'])
+  expect(v.work.filter(r => r.bucket === 'working').length).toBe(1)
+  expect(v.work.filter(r => r.bucket === 'done').length).toBe(1)
+  expect(v.autos[0]!.runs.map(r => r.id).sort()).toEqual(['alone', 'aloneBusy'])
+})
+
+test('v67: only a message the user typed counts as joining a scheduled run', async () => {
+  const line = (text: unknown, over: Record<string, unknown> = {}) => JSON.stringify({ type: 'user', timestamp: '2026-12-08T13:00:00Z', message: { role: 'user', content: text }, ...over })
+  expect(I.isTypedLine(line('I just synced all the skills.'))).toBe(true)
+  expect(I.isTypedLine(line([{ type: 'text', text: 'Yes, then merge' }]))).toBe(true)
+  expect(I.isTypedLine(line('<scheduled-task name="daily-digest">Run the digest</scheduled-task>'))).toBe(false)
+  expect(I.isTypedLine(line('<local-command-stdout>Set model</local-command-stdout>'))).toBe(false)
+  expect(I.isTypedLine(line('[Request interrupted by user for tool use]'))).toBe(false)
+  expect(I.isTypedLine(line('Another Claude session sent a message: hello', { isMeta: true }))).toBe(false)
+  expect(I.isTypedLine(line('The app was quit while you were working. Carry on.'))).toBe(false)
+  expect(I.isTypedLine(line('A side question', { isSidechain: true }))).toBe(false)
+  expect(I.isTypedLine(line([{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }]))).toBe(false)
+  expect(I.isTypedLine('{"type":"user" broken')).toBe(false)
+})
+
 test('order: least time left on top across needs-you and working, no time after, finished at the bottom', async () => {
   const tail = (n: number) => progress({ steps: [{ text: 'Now', status: 'now', minutes: n, startedAt: NOW }] })
   const rows = [

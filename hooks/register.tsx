@@ -30,7 +30,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 66
+const CODE_VERSION = 67
 // v18 (Nov 29, 2026): Go faster and Fable buttons on running cards.
 // One click switches the session itself (the app may ask "Allow?" once).
 const GET = 'mcp__ccd_session_mgmt__get_session'
@@ -1598,7 +1598,7 @@ let configDir = ''
 let plat = ''
 let metaDirs: string[] | undefined
 const metaCache = new Map<string, { mtime: number; files: string[] }>()
-const fileCache = new Map<string, { size: number; carry: string; events: PlanEvent[]; seen: Set<string>; usage: Map<string, Usage> }>()
+const fileCache = new Map<string, { size: number; carry: string; events: PlanEvent[]; seen: Set<string>; usage: Map<string, Usage>; typed: boolean }>()
 // Only the latest replies matter for the cost estimate.
 const USAGE_KEEP = 300
 
@@ -1740,13 +1740,32 @@ async function transcriptFiles($: EngineInterface, localId: string): Promise<str
   return []
 }
 
+// v67: true for a transcript line that is a message the user typed themself.
+// A scheduled task's own prompt, command notes, notices from other sessions,
+// interruptions, summaries and the app's "carry on" note are not.
+const NOT_TYPED_RE = /^(<|\[Request interrupted|\[SYSTEM NOTIFICATION|Another Claude session|The app was quit while you were working|This session is being continued)/
+function isTypedLine(line: string): boolean {
+  if (!line.includes('"type":"user"') || line.includes('"tool_use_id"')) return false
+  let j: any
+  try {
+    j = JSON.parse(line)
+  } catch {
+    return false
+  }
+  if (j?.type !== 'user' || j.isSidechain || j.isMeta || j.isCompactSummary) return false
+  const c = j.message?.content
+  const text = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b: any) => b?.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join(' ') : ''
+  const t = text.trim()
+  return t !== '' && !NOT_TYPED_RE.test(t)
+}
+
 // Reads only what was added since the last read, keeping the task-list calls
 // and (v44) each reply's token count.
-async function planEvents($: EngineInterface, file: string): Promise<{ events: PlanEvent[]; usage: Usage[] }> {
+async function planEvents($: EngineInterface, file: string): Promise<{ events: PlanEvent[]; usage: Usage[]; typed: boolean }> {
   let c = fileCache.get(file)
   const st = await $.fs.stat(file)
   if (!c || st.size < c.size) {
-    c = { size: 0, carry: '', events: [], seen: new Set(), usage: new Map() }
+    c = { size: 0, carry: '', events: [], seen: new Set(), usage: new Map(), typed: false }
     fileCache.set(file, c)
   }
   const CHUNK = 4 * 1024 * 1024
@@ -1767,6 +1786,7 @@ async function planEvents($: EngineInterface, file: string): Promise<{ events: P
           if (first !== undefined) c.usage.delete(first)
         }
       }
+      if (!c.typed && isTypedLine(line)) c.typed = true
       if (!line.includes('ccd_turn__')) continue
       let j: any
       try {
@@ -1785,24 +1805,26 @@ async function planEvents($: EngineInterface, file: string): Promise<{ events: P
       }
     }
   }
-  return { events: c.events, usage: [...c.usage.values()] }
+  return { events: c.events, usage: [...c.usage.values()], typed: c.typed }
 }
 
 // null: the transcript can't be found or read, so keep what the row had.
-async function progressOf($: EngineInterface, localId: string): Promise<{ p: Progress | undefined; burn: Burn | undefined } | null> {
+async function progressOf($: EngineInterface, localId: string): Promise<{ p: Progress | undefined; burn: Burn | undefined; typed: boolean } | null> {
   try {
     const files = await transcriptFiles($, localId)
     if (files.length === 0) return null
     const events: PlanEvent[] = []
     const usage: Usage[] = []
+    let typed = false
     for (const f of files) {
       const got = await planEvents($, f)
+      if (got.typed) typed = true
       events.push(...got.events)
       usage.push(...got.usage)
     }
     events.sort((a, b) => a.t - b.t)
     const p = replay(events)
-    return { p: p && p.steps.length > 0 ? p : undefined, burn: burnOf(usage) }
+    return { p: p && p.steps.length > 0 ? p : undefined, burn: burnOf(usage), typed }
   } catch (err) {
     note('progress read failed for ' + localId + ': ' + String(err))
     return null
@@ -1820,6 +1842,10 @@ async function attachProgress($: EngineInterface, rows: SessionRow[], onlyRunnin
     if (!wantsProgress(r, now) || (onlyRunning && !r.isRunning && !(r.progress && !r.progress.isWrapped))) continue
     const got = await progressOf($, r.id)
     if (got === null) continue
+    if (got.typed && r.joined !== true) {
+      r.joined = true
+      changed = true
+    }
     if (JSON.stringify(got.p) !== JSON.stringify(r.progress)) {
       r.progress = got.p
       changed = true
@@ -1854,7 +1880,7 @@ async function progressTick($: EngineInterface): Promise<void> {
         const n = fresh.get(r.id)
         if (n === undefined) return r
         const { progress: _p, burn: _b, ...rest } = r
-        return { ...rest, ...(n.progress ? { progress: n.progress } : {}), ...(n.burn ? { burn: n.burn } : {}) }
+        return { ...rest, ...(n.progress ? { progress: n.progress } : {}), ...(n.burn ? { burn: n.burn } : {}), ...(n.joined === true ? { joined: true } : {}) }
       }),
     }))
     await publish($)
@@ -3050,6 +3076,7 @@ async function refresh($: EngineInterface, isForced = true): Promise<void> {
       if (b?.holdAt !== undefined) r.holdAt = b.holdAt
       if (b?.holdSeen !== undefined) r.holdSeen = b.holdSeen
       if (b?.isIdea) r.isIdea = true
+      if (b?.joined) r.joined = true
       if (b?.hurry) r.hurry = b.hurry
     }
     await attachProgress($, rows, false)
@@ -3328,7 +3355,10 @@ function sortOut(rows: SessionRow[], now: number, fixedTitles: string[] = cfg.sc
     }
     // v15: a side session is its own card (and counted in the tiles), so the
     // panel lists every session the sidebar does. The card names its parent.
-    if (r.parentId === '' && isAutoTitle(r.title)) {
+    // v67 (Dec 8, 2026): a scheduled run the user has typed in is their work
+    // from then on: an ordinary card, counted as working / needs you / ready
+    // to archive like any other, never folded under Automatic checks.
+    if (r.parentId === '' && isAutoTitle(r.title) && r.joined !== true) {
       autoMap.set(r.title, [...(autoMap.get(r.title) ?? []), r])
       continue
     }
@@ -4275,4 +4305,5 @@ export const internals = {
   hurryOf,
   FAST_FACTOR,
   CODE_VERSION,
+  isTypedLine,
 }
