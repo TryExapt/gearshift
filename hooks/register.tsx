@@ -30,7 +30,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 69
+const CODE_VERSION = 70
 // v18 (Nov 29, 2026): Go faster and Fable buttons on running cards.
 // One click switches the session itself (the app may ask "Allow?" once).
 const GET = 'mcp__ccd_session_mgmt__get_session'
@@ -501,7 +501,10 @@ function isStaleWorking(s: { isRunning: boolean; lastActivityAt?: string }, stat
 function bucketOf(s: { isRunning: boolean; isArchived: boolean; lastActivityAt?: string; appState?: string }, forYou: string, status: string, hasRecap: boolean, waitingNow = false): string {
   if (s.isArchived) return 'library'
   if (s.appState === 'needs_input') return 'needs'
-  if (s.isRunning || s.appState === 'working') return waitingNow ? 'needs' : 'working'
+  // v70: the app saying 'working' is final. The text guess below is only for
+  // a session the app marks running without a sidebar state (older app).
+  if (s.appState === 'working') return 'working'
+  if (s.isRunning) return waitingNow ? 'needs' : 'working'
   const lower = status.toLowerCase()
   const isWaitingOnUser = /waiting on you\b/.test(lower) || lower.startsWith('waiting for you')
   if (isWaitingOnUser) return 'needs'
@@ -1541,6 +1544,14 @@ let myId = ''
 // refresh opened every session's file to find it again.
 let selfFile = ''
 
+// v70: is the panel's own session busy? The app's answer wins; then the
+// turnOpenAt mark in its file (present only while a turn is open); the
+// in-memory turn flag is the last resort.
+function selfIsRunning(appState: string, turnFlag: boolean, turnOpenAt: unknown): boolean {
+  if (appState !== '') return appState === 'working'
+  return turnFlag || (typeof turnOpenAt === 'number' && Number.isFinite(turnOpenAt))
+}
+
 async function selfSession($: EngineInterface): Promise<any | undefined> {
   try {
     const cli = await $.session.id()
@@ -1569,12 +1580,27 @@ async function selfSession($: EngineInterface): Promise<any | undefined> {
         myId = id
         selfFile = path
         const at = Number(j.lastActivityAt)
+        // v70 (Dec 9, 2026: "It says waiting for me, answer, yet it's working"):
+        // the in-memory turn flag is lost when the panel reloads or the user writes
+        // mid-turn, so this card fell through to "hasn't said where it stands".
+        // The app's own answer for this session ("self") wins; the turnOpenAt
+        // mark in its file is the fallback; the turn flag is the last resort.
+        let appState = ''
+        try {
+          const g = jsonOf(await callTool($, { tool: GET, session_id: 'self' }, 8000)) as Record<string, unknown> | undefined
+          if (g && typeof g.state === 'string') appState = g.state
+          else if (g && g.isRunning === true) appState = 'working'
+        } catch {
+          // fall back to the file and the turn flag
+        }
+        const running = selfIsRunning(appState, selfTurnOpen, j.turnOpenAt)
         return {
+          ...(appState !== '' ? { state: appState } : {}),
           sessionId: id,
           title: String(j.title ?? 'Untitled session'),
           link: 'claude://claude.ai/epitaxy/' + id,
           lastActivityAt: new Date(Number.isFinite(at) ? at : Date.now()).toISOString(),
-          isRunning: selfTurnOpen,
+          isRunning: running,
           isArchived: j.isArchived === true,
           isSelf: true,
           live: true,
@@ -4295,6 +4321,7 @@ export const internals = {
   DEFAULTS,
   STATUS_TEXT,
   bucketOf,
+  selfIsRunning,
   applyAi,
   parseRecap,
   parseDid,

@@ -370,3 +370,22 @@ test('v68: a running session is never needs you because of an old recap or AI re
   expect(row.bucket).toBe('working')
   expect(row.forYou).toBe('')
 })
+
+// v70 (Dec 9, 2026): "It says waiting for me, answer, yet it's working." The
+// card was the panel's OWN session: the app leaves it out of list_sessions, so
+// the panel guessed from a turn flag that a reload or a mid-turn message lost.
+// The app's own word ("self") wins; the turnOpenAt mark in its file comes next.
+test('v70: the panel\'s own session is working whenever the app or its file says a turn is open', async () => {
+  expect(I.selfIsRunning('working', false, undefined)).toBe(true)
+  expect(I.selfIsRunning('needs_input', true, 123)).toBe(false)
+  expect(I.selfIsRunning('idle', true, 123)).toBe(false)
+  // App unreachable: the file's open-turn mark is enough, even with the flag lost.
+  expect(I.selfIsRunning('', false, 1796843462490)).toBe(true)
+  expect(I.selfIsRunning('', true, undefined)).toBe(true)
+  expect(I.selfIsRunning('', false, undefined)).toBe(false)
+  // And a working own card with no recap yet lands in working, not needs you.
+  const own = { isRunning: I.selfIsRunning('', false, 1796843462490), isArchived: false, lastActivityAt: new Date().toISOString(), appState: 'working' }
+  expect(I.bucketOf(own, '', '', false, false)).toBe('working')
+  // Working per the app beats an old waiting-on-you line too.
+  expect(I.bucketOf(own, 'Answer it', '⏳ Not yet: waiting on you', true, true)).toBe('working')
+})
