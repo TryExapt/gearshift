@@ -30,7 +30,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 64
+const CODE_VERSION = 65
 // v18 (Nov 29, 2026): Go faster and Fable buttons on running cards.
 // One click switches the session itself (the app may ask "Allow?" once).
 const GET = 'mcp__ccd_session_mgmt__get_session'
@@ -393,7 +393,7 @@ const RESUME_WINDOW_MS = 3 * 60 * 60 * 1000
 // Stopped BEFORE the app started (never a session the user stopped while
 // the app ran), within 3 hours of it, not running, and its process gone.
 function isResumeCandidate(r: SessionRow, appStart: number, myOwnId: string, scheduled: Set<string> = new Set(cfg.scheduledTitles)): boolean {
-  if (r.isArchived || r.isRunning || r.isLive === true || r.isIdea === true) return false
+  if (r.isArchived || r.isRunning || r.isLive === true || r.isIdea === true || r.isHold === true) return false
   if (r.id === myOwnId) return false
   if (r.parentId === '' && scheduled.has(r.title.trim().toLowerCase())) return false
   const at = Date.parse(r.lastActivityAt)
@@ -515,8 +515,10 @@ function bucketOf(s: { isRunning: boolean; isArchived: boolean; lastActivityAt?:
 const ORDER: Record<string, number> = { needs: 0, working: 1, done: 2 }
 
 function ago(iso: string, now: number): string {
-  const t = Date.parse(iso)
-  if (Number.isNaN(t)) return ''
+  return agoMs(Date.parse(iso), now)
+}
+function agoMs(t: number, now: number): string {
+  if (!Number.isFinite(t)) return ''
   const min = Math.max(0, Math.round((now - t) / 60000))
   if (min < 1) return 'just now'
   if (min < 60) return `${min} min ago`
@@ -1065,6 +1067,7 @@ async function syncFromShared($: EngineInterface): Promise<void> {
     await loadMarks($)
     const now = await $.clock.now()
     sharedRows = shared.rows.map(r => ({ ...r }))
+    await settleHolds($, sharedRows)
     for (const r of sharedRows) {
       if (!r.speed || !isSpeedRecent(r, now)) continue
       try {
@@ -1102,6 +1105,12 @@ function note(line: string): void {
 const HURRY_KEY = 'hurry'
 const HURRY_ID = 'hurry:'
 const IDEA_ID = 'idea:'
+// v65 (Dec 8, 2026: "a lot of these that say working are actually not working.
+// They're on hold waiting for the client"): On hold. The user parks a session
+// that waits on someone else; it leaves the work list and the counts, and is one
+// click away under "on hold". It comes back by itself as soon as something new
+// happens in it (Claude runs again, or a new message), so nothing is missed.
+const HOLD_ID = 'hold:'
 const HURRY_MODEL = OPUS_MODEL
 type HurryRec = { model: string; at: number }
 type HurryMark = { model?: string; at: number; off?: boolean }
@@ -1119,6 +1128,55 @@ let ideaKnown: Record<string, number> = {}
 let areMarksLoaded = false
 const hurryMine = new Map<string, { v: HurryRec | null; at: number }>()
 const ideaMine = new Map<string, { v: boolean; at: number }>()
+// On hold: session id -> when it was put on hold, and the session's last
+// activity as the user saw it at that moment ("seen").
+type HoldRec = { at: number; seen?: string }
+let holdKnown: Record<string, HoldRec> = {}
+const holdMine = new Map<string, { v: HoldRec | null; at: number }>()
+// Holds that ended by themselves: session id -> when (for the "Back from On
+// hold" note, shown for a day).
+let holdEndKnown: Record<string, number> = {}
+const HOLD_NOTE_MS = 24 * 60 * 60 * 1000
+
+// A time the panel can work with (a corrupt store value must never reach a
+// Date, which throws and blanks the whole panel).
+function isTime(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 8.64e15
+}
+
+function holdOf(id: string): HoldRec | undefined {
+  const m = holdMine.get(id)
+  if (m !== undefined) return m.v ?? undefined
+  return holdKnown[id]
+}
+// When this session was put on hold; undefined when it is not.
+function holdAtOf(id: string): number | undefined {
+  return holdOf(id)?.at
+}
+
+// A hold lasts until something new happens in the session: Claude is running
+// in it again, or its last activity is no longer what the user saw when they
+// pressed On hold. (v65 review: a minute's grace hid a new question that came
+// in right after the click.) A mark without "seen" falls back to the time of
+// the click, with a minute's grace.
+const HOLD_WAKE_MS = 60 * 1000
+function holdState(r: { lastActivityAt: string; isRunning: boolean; isArchived: boolean }, at: unknown, seen?: unknown): 'on' | 'ended' | '' {
+  if (!isTime(at) || r.isArchived) return ''
+  if (r.isRunning) return 'ended'
+  const t = Date.parse(r.lastActivityAt)
+  if (!Number.isFinite(t)) return 'on'
+  if (typeof seen === 'string' && seen !== '') {
+    if (r.lastActivityAt === seen) return 'on'
+    const s0 = Date.parse(seen)
+    // An older list from another panel (activity before what was seen) is no news.
+    return !Number.isFinite(s0) || t > s0 ? 'ended' : 'on'
+  }
+  return t > at + HOLD_WAKE_MS ? 'ended' : 'on'
+}
+function holdNow(r: SessionRow): 'on' | 'ended' | '' {
+  const h = holdOf(r.id)
+  return h === undefined ? '' : holdState(r, h.at, h.seen)
+}
 
 function hurryOf(id: string): HurryRec | undefined {
   const m = hurryMine.get(id)
@@ -1136,13 +1194,29 @@ function ideaOf(id: string): boolean {
 // the same step that puts the rows on screen.
 function stamp(rows: SessionRow[]): SessionRow[] {
   return rows.map(r => {
-    const { hurry: oldHurry, isIdea: oldIdea, ...rest } = r
+    const { hurry: oldHurry, isIdea: oldIdea, isHold: _oldHold, holdAt: oldHoldAt, holdSeen: oldSeen, holdEnded: _oldEnded, holdEndedAt: _oldEndedAt, ...rest } = r
     const h = areMarksLoaded || hurryMine.has(r.id) ? hurryOf(r.id) : oldHurry
     const isIdea = areMarksLoaded || ideaMine.has(r.id) ? ideaOf(r.id) : oldIdea === true
+    const useMarks = areMarksLoaded || holdMine.has(r.id)
+    const holdAt = useMarks ? holdAtOf(r.id) : oldHoldAt
+    const seen = useMarks ? holdOf(r.id)?.seen : oldSeen
     const out: SessionRow = { ...rest }
     if (h !== undefined) out.hurry = h
     else delete out.hurryNo
     if (isIdea) out.isIdea = true
+    const hold = holdState(rest, holdAt, seen)
+    if (hold !== '' && isTime(holdAt)) {
+      out.holdAt = holdAt
+      if (typeof seen === 'string') out.holdSeen = seen
+    }
+    if (hold === 'on') out.isHold = true
+    // Ended just now (settleHolds makes it final), or ended by itself earlier.
+    const endedAt = holdEndKnown[r.id]
+    if (hold === 'ended') out.holdEnded = true
+    else if (hold === '' && !rest.isArchived && isTime(endedAt)) {
+      out.holdEnded = true
+      out.holdEndedAt = endedAt
+    }
     return out
   })
 }
@@ -1166,7 +1240,19 @@ async function loadMarks($: EngineInterface): Promise<void> {
     // When each session's own mark was written, to settle this panel's clicks below.
     const hAt: Record<string, number> = {}
     const iAt: Record<string, number> = {}
+    const o: Record<string, HoldRec> = {}
+    const oAt: Record<string, number> = {}
+    const oEnd: Record<string, number> = {}
     for (const k of keys) {
+      if (k.startsWith(HOLD_ID)) {
+        const id = k.slice(HOLD_ID.length)
+        const m = (await $.store.get(k)) as { on?: unknown; at?: unknown; seen?: unknown; endedAt?: unknown } | undefined
+        if (!m || typeof m !== 'object' || !isTime(m.at)) continue
+        oAt[id] = m.at
+        if (m.on === true) o[id] = typeof m.seen === 'string' ? { at: m.at, seen: m.seen } : { at: m.at }
+        else if (isTime(m.endedAt)) oEnd[id] = m.endedAt
+        continue
+      }
       if (k.startsWith(HURRY_ID)) {
         const id = k.slice(HURRY_ID.length)
         const m = (await $.store.get(k)) as HurryMark | undefined
@@ -1188,8 +1274,11 @@ async function loadMarks($: EngineInterface): Promise<void> {
     // another panel); until then the click stays on screen.
     for (const [id, mine] of [...hurryMine]) if ((hAt[id] ?? -1) >= mine.at) hurryMine.delete(id)
     for (const [id, mine] of [...ideaMine]) if ((iAt[id] ?? -1) >= mine.at) ideaMine.delete(id)
+    for (const [id, mine] of [...holdMine]) if ((oAt[id] ?? -1) >= mine.at) holdMine.delete(id)
     hurryKnown = h
     ideaKnown = i
+    holdKnown = o
+    holdEndKnown = oEnd
     areMarksLoaded = true
   } catch (err) {
     note('marks read failed (kept what was known): ' + String(err))
@@ -1314,12 +1403,58 @@ async function writeIdea($: EngineInterface, id: string, isOn: boolean): Promise
   }
 }
 
+// v65: one session's On hold mark, under its own key, written in one step.
+// seen: the session's last activity as the user saw it when they pressed.
+async function writeHold($: EngineInterface, id: string, isOn: boolean, seen = ''): Promise<number> {
+  const at = await $.clock.now()
+  const rec: HoldRec = seen !== '' ? { at, seen } : { at }
+  holdMine.set(id, { v: isOn ? rec : null, at })
+  delete holdEndKnown[id]
+  await $.store.set(HOLD_ID + id, isOn ? { on: true, ...rec } : { on: false, at })
+  if (isOn) holdKnown[id] = rec
+  else delete holdKnown[id]
+  return at
+}
+
+// v65 review: a hold that ended by itself ends for good. Without this, a
+// session that ran for a moment right after the click slipped back on hold once
+// that short reply ended. The end is written once, with when it happened.
+async function settleHolds($: EngineInterface, rows: SessionRow[]): Promise<void> {
+  if (!areMarksLoaded) return
+  for (const r of rows) {
+    const h = holdOf(r.id)
+    // Only real news makes an end final. "Running" alone may come from another
+    // panel's older list: stamp shows it as ended while it runs, and the end of
+    // that reply moves the activity time and settles it here.
+    if (h === undefined || holdState({ ...r, isRunning: false }, h.at, h.seen) !== 'ended') continue
+    try {
+      // Asked fresh: a newer click in another panel (On hold again, or Bring
+      // back) is never overwritten by this end.
+      const cur = (await $.store.get(HOLD_ID + r.id)) as { on?: unknown; at?: unknown } | undefined
+      if (!cur || typeof cur !== 'object' || cur.on !== true || cur.at !== h.at) continue
+      const mine = holdMine.get(r.id)
+      if (mine !== undefined && mine.at !== h.at) continue
+      const now = await $.clock.now()
+      // When the panel noticed (news that came in while Claude was closed still
+      // gets its day of "Back from On hold").
+      const endedAt = now
+      holdMine.set(r.id, { v: null, at: now })
+      delete holdKnown[r.id]
+      holdEndKnown[r.id] = endedAt
+      await $.store.set(HOLD_ID + r.id, { on: false, at: now, endedAt })
+      note('hold ended by itself: ' + r.id)
+    } catch (err) {
+      note('hold end not saved: ' + String(err))
+    }
+  }
+}
+
 // Once every few hours: forget what the store holds about sessions that are
 // gone, so it never fills up (the store refuses every write past 4 MB, which
 // would silently break every button).
 const TIDY_MS = 6 * 60 * 60 * 1000
 let tidiedAt = 0
-const PER_SESSION_KEYS = ['ai:', 'eta:', 'model-pick:', 'pending-speed2:', 'auto-model:', 'prev-model:', 'hurry-try:', 'fable:', 'resumed:', HURRY_ID, IDEA_ID]
+const PER_SESSION_KEYS = ['ai:', 'eta:', 'model-pick:', 'pending-speed2:', 'auto-model:', 'prev-model:', 'hurry-try:', 'fable:', 'resumed:', HURRY_ID, IDEA_ID, HOLD_ID]
 // Per-session memory is kept only for sessions still in the list, and the
 // per-file caches are capped, so memory stays flat over a long run.
 const FILE_CACHE_MAX = 400
@@ -1353,6 +1488,11 @@ async function tidyStore($: EngineInterface, rows: SessionRow[]): Promise<void> 
         delete hurryKnown[id]
       } else if (prefix === IDEA_ID) {
         if (!archived.has(id)) continue
+      } else if (prefix === HOLD_ID) {
+        if (!archived.has(id)) continue
+        delete holdKnown[id]
+        delete holdEndKnown[id]
+        holdMine.delete(id)
       } else if (prefix !== 'fable:' && open.has(id)) {
         // 'fable:' is from before v35 and no longer read.
         continue
@@ -2310,6 +2450,9 @@ async function autoSwitch($: EngineInterface): Promise<void> {
       if (!hasLock('auto', lock)) return
       if (r.isArchived) continue
       try {
+        // v65: on hold, parked by the user: left alone, Hurry upkeep included
+        // (a switch could look like news and wake it).
+        if (r.isHold === true || holdNow(r) === 'on') continue
         // v38 (Dec 5, 2026): the Hurry override wins over everything else.
         if (hurryOf(r.id) !== undefined) {
           await keepHurry($, r, now)
@@ -2429,6 +2572,8 @@ async function autoResume($: EngineInterface): Promise<void> {
     if (start === 0) return
     if (myId === '') await selfSession($)
     await loadMarks($)
+    // Marks could not be read: never restart a session that may be parked.
+    if (!areMarksLoaded) return
     const rows = (await read($, snapshot)).rows
     // v49: the quit is about when the last session went quiet before the app started.
     let quitAt = 0
@@ -2439,7 +2584,7 @@ async function autoResume($: EngineInterface): Promise<void> {
     const scheduled = scheduledTitles(rows)
     for (const r of rows) {
       if (!hasLock('resume', lock)) return
-      if (ideaOf(r.id) || !isResumeCandidate(r, start, myId, scheduled)) continue
+      if (ideaOf(r.id) || holdNow(r) === 'on' || !isResumeCandidate(r, start, myId, scheduled)) continue
       try {
         const key = 'resumed:' + r.id
         const now = await $.clock.now()
@@ -2519,11 +2664,48 @@ async function setIdea($: EngineInterface, r: SessionRow, isOn: boolean): Promis
   if (isDemo) return demoPress($, 'other')
   try {
     await writeIdea($, r.id, isOn)
+    // A session is in one place only: Ideas takes it out of an earlier (or
+    // same-moment) On hold.
+    const ideaAt = ideaMine.get(r.id)?.at ?? 0
+    const heldAt = holdAtOf(r.id)
+    if (isOn && heldAt !== undefined && heldAt <= ideaAt) await writeHold($, r.id, false)
     note((isOn ? 'idea saved: ' : 'idea brought back: ') + r.id)
     $.ui.toast(isOn ? `"${r.title}" is in your Ideas folder, at the bottom of Gearshift.` : `"${r.title}" is back in your work sessions.`)
     await patchRow($, r.id, x => x)
   } catch (err) {
     ideaMine.delete(r.id)
+    $.ui.toast("Couldn't move that session: " + String(err).slice(0, 160))
+    await patchRow($, r.id, x => x).catch(() => undefined)
+  }
+}
+
+// v65: puts a session on hold, or brings it back to the work list.
+async function setHold($: EngineInterface, r: SessionRow, isOn: boolean): Promise<void> {
+  if (isDemo) return demoPress($, 'other')
+  if (isOn && r.isRunning) {
+    // A hold ends the moment Claude works in the session, so this one would
+    // come straight back.
+    $.ui.toast(`Claude is still working in "${r.title}". Put it on hold once it stops.`)
+    return
+  }
+  try {
+    const at = await writeHold($, r.id, isOn, isOn ? r.lastActivityAt : '')
+    if (isOn && ideaOf(r.id)) {
+      // Ideas pressed at the same moment (or later) wins; an older Ideas mark is cleared.
+      const m = ideaMine.get(r.id)
+      const ideaAt = m !== undefined ? m.at : (ideaKnown[r.id] ?? 0)
+      if (ideaAt < at) await writeIdea($, r.id, false)
+      else {
+        await writeHold($, r.id, false)
+        await patchRow($, r.id, x => x)
+        return
+      }
+    }
+    note((isOn ? 'put on hold: ' : 'hold ended by the user: ') + r.id)
+    $.ui.toast(isOn ? `"${r.title}" is on hold. It comes back by itself when something new happens in it.` : `"${r.title}" is back in your work sessions.`)
+    await patchRow($, r.id, x => x)
+  } catch (err) {
+    holdMine.delete(r.id)
     $.ui.toast("Couldn't move that session: " + String(err).slice(0, 160))
     await patchRow($, r.id, x => x).catch(() => undefined)
   }
@@ -2833,6 +3015,11 @@ async function refresh($: EngineInterface, isForced = true): Promise<void> {
       if (b?.resumedAt) r.resumedAt = b.resumedAt
       if (b?.resumeNo && !r.isRunning) r.resumeNo = b.resumeNo
       if (b?.archiveBlocked) r.archiveBlocked = true
+      // Kept for the moment the store can't be read (stamp then keeps them).
+      if (b?.holdAt !== undefined) r.holdAt = b.holdAt
+      if (b?.holdSeen !== undefined) r.holdSeen = b.holdSeen
+      if (b?.isIdea) r.isIdea = true
+      if (b?.hurry) r.hurry = b.hurry
     }
     await attachProgress($, rows, false)
     await applyEtas($, rows)
@@ -2851,6 +3038,7 @@ async function refresh($: EngineInterface, isForced = true): Promise<void> {
     // very step that shows them (stamp), so a click made at any moment of this
     // refresh is on the card.
     await loadMarks($)
+    await settleHolds($, rows)
     // A newer refresh took over (this one ran too long): its list wins.
     if (!hasLock('refresh', lock)) return
     const marked = stamp(rows)
@@ -2940,6 +3128,8 @@ async function archiveMany($: EngineInterface, ids: string[], link = ''): Promis
         failed++
         lastArchiveWhy = no
       } else {
+        // Archived from On hold: un-archived later (here or in the app), it comes back to the work list.
+        if (holdAtOf(id) !== undefined) await writeHold($, id, false).catch(() => undefined)
         await patchRow($, id, x => ({ ...x, isArchived: true, bucket: 'library' }))
       }
     } catch (err) {
@@ -2963,7 +3153,11 @@ async function unarchive($: EngineInterface, id: string): Promise<void> {
   try {
     const no = denyText(await callTool($, { tool: UNARCHIVE, session_id: id }))
     if (no) $.ui.toast("Couldn't bring that session back: " + no.slice(0, 160))
-    else await patchRow($, id, x => ({ ...x, isArchived: false }))
+    else {
+      // Brought back from Archived means back in the work list, not back on hold.
+      if (holdAtOf(id) !== undefined) await writeHold($, id, false).catch(() => undefined)
+      await patchRow($, id, x => ({ ...x, isArchived: false }))
+    }
   } catch (err) {
     $.ui.toast("Couldn't bring that session back: " + String(err))
   }
@@ -2977,7 +3171,7 @@ async function toggle($: EngineInterface, id: string, isOpenNow: boolean): Promi
 
 // The count boxes are filters: pressing one shows only those sessions;
 // pressing it again (or "Show all") shows everything.
-const FILTERS = ['needs', 'working', 'done', 'ideas', 'archived']
+const FILTERS = ['needs', 'working', 'done', 'hold', 'ideas', 'archived']
 async function setFilter($: EngineInterface, bucket: string): Promise<void> {
   await update($, panel, p => {
     const isOn = p.expanded['f-' + bucket] === true
@@ -3058,6 +3252,7 @@ async function statusReport($: EngineInterface): Promise<string> {
     older: v.older.length,
     archived: v.archived.length,
     ideas: v.ideas.map(r => r.title),
+    onHold: v.holds.map(r => r.title),
     surfaces: await $.session.surfaces().catch(err => 'failed: ' + String(err)),
     panes: await $.ui.panes().catch(err => 'failed: ' + String(err)),
   }
@@ -3074,6 +3269,7 @@ function sortOut(rows: SessionRow[], now: number, fixedTitles: string[] = cfg.sc
   autos: AutoGroup[]
   archived: SessionRow[]
   ideas: SessionRow[]
+  holds: SessionRow[]
 } {
   const open = rows.filter(r => !r.isArchived)
   const archived = rows.filter(r => r.isArchived).sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt))
@@ -3085,12 +3281,18 @@ function sortOut(rows: SessionRow[], now: number, fixedTitles: string[] = cfg.sc
   const work: SessionRow[] = []
   const older: SessionRow[] = []
   const ideas: SessionRow[] = []
+  const holds: SessionRow[] = []
   const autoMap = new Map<string, SessionRow[]>()
 
   for (const r of open) {
     // v33: set aside by the user. Not counted, not listed with the work.
     if (r.isIdea === true) {
       ideas.push(r)
+      continue
+    }
+    // v65: on hold (waiting on someone else). Not counted as working.
+    if (r.isHold === true) {
+      holds.push(r)
       continue
     }
     // v15: a side session is its own card (and counted in the tiles), so the
@@ -3100,7 +3302,9 @@ function sortOut(rows: SessionRow[], now: number, fixedTitles: string[] = cfg.sc
       continue
     }
     // Quiet 2+ days: folded into "Older sessions" so old asks (usually handled since) don't bury current work.
-    if (!r.isRunning && now - Date.parse(r.lastActivityAt) >= 2 * 86400000) {
+    // v65: a session just back from On hold stays in sight while its note shows.
+    const isJustBack = r.holdEnded === true && (r.holdEndedAt === undefined || now - r.holdEndedAt < HOLD_NOTE_MS)
+    if (!r.isRunning && !isJustBack && now - Date.parse(r.lastActivityAt) >= 2 * 86400000) {
       older.push(r)
       continue
     }
@@ -3138,7 +3342,9 @@ function sortOut(rows: SessionRow[], now: number, fixedTitles: string[] = cfg.sc
   )
   older.sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt))
   ideas.sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt))
-  return { work, older, autos, archived, ideas }
+  // Longest on hold first: the one most likely to need a nudge.
+  holds.sort((a, b) => (a.holdAt ?? 0) - (b.holdAt ?? 0))
+  return { work, older, autos, archived, ideas, holds }
 }
 
 // ---------- Hooks ----------
@@ -3252,7 +3458,7 @@ export const register: Register = (on, options) => {
     // on a phone or a narrow panel it drops below, full width.
     const isSplit = (e as any).surface !== 'mobile' && cols >= 44
 
-    const { work, older, autos, archived, ideas } = sortOut(snap.rows, now)
+    const { work, older, autos, archived, ideas, holds } = sortOut(snap.rows, now)
     const titleById = new Map(snap.rows.map(r => [r.id, r.title] as [string, string]))
     const count = (b: string) => work.filter(r => r.bucket === b).length
     const nNeeds = count('needs')
@@ -3267,7 +3473,7 @@ export const register: Register = (on, options) => {
           <Text bold color={nNeeds > 0 ? C.needs : C.navy}>
             {nNeeds > 0 ? `${nNeeds} need${nNeeds === 1 ? 's' : ''} you` : 'All clear'}
           </Text>
-          <Text dimColor>{`${nWorking} working · ${nDone} ready to archive`}</Text>
+          <Text dimColor>{`${nWorking} working · ${nDone} ready to archive` + (holds.length > 0 ? ` · ${holds.length} on hold` : '')}</Text>
           {first !== undefined && first.link !== '' && <Button key={'open-' + first.id} plain onPress={() => openSession($, first.link)}>{first.title}</Button>}
         </Box>
       )
@@ -3300,7 +3506,7 @@ export const register: Register = (on, options) => {
         </Box>
       )
     }
-    // The "Look back" buttons: ideas and archived. v53: an Action Blue outline,
+    // The "Set aside" buttons (v65: was "Look back"): on hold, ideas and archived. v53: an Action Blue outline,
     // a big number and bold blue words, so they read as buttons.
     const chip = (bucket: string, n: number, label: string, _isQuiet: boolean) => {
       const isOn = filter === bucket
@@ -3334,9 +3540,10 @@ export const register: Register = (on, options) => {
         <Box flexDirection="row" gap={1} paddingX={1} alignItems="center" flexWrap="wrap">
           <Box flexGrow={1}>
             <Text size="caption" bold color={C.caption}>
-              LOOK BACK
+              SET ASIDE
             </Text>
           </Box>
+          {chip('hold', holds.length, '⏸ on hold', false)}
           {chip('ideas', ideas.length, ideas.length === 1 ? '💡 idea' : '💡 ideas', false)}
           {chip('archived', archived.length, 'archived', true)}
         </Box>
@@ -3665,6 +3872,11 @@ export const register: Register = (on, options) => {
               {say}
             </Text>
           )}
+          {r.holdEnded === true && (r.holdEndedAt === undefined || now - r.holdEndedAt < HOLD_NOTE_MS) && (
+            <Text size="caption" bold color={C.needs}>
+              Back from On hold: something new happened in it.
+            </Text>
+          )}
           {r.resumedAt !== undefined && now - r.resumedAt < 30 * 60 * 1000 && (
             <Text size="caption" color={C.caption}>
               Restarted for you after Claude was reopened.
@@ -3683,6 +3895,8 @@ export const register: Register = (on, options) => {
           <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
             {/* v34 (Dec 3, 2026): Ideas is a real outlined button, not faint text. */}
             {colorButton('idea-' + r.id, '💡 Ideas', C.needs, C.white, C.needs, () => setIdea($, r, true))}
+            {/* v65: On hold, for a session that waits on someone else. Not on a finished card. */}
+            {!isDone && !r.isRunning && colorButton('hold-' + r.id, '⏸ On hold', C.needs, C.white, C.needs, () => setHold($, r, true))}
             {pr !== undefined && (
               <Button key={'steps-' + r.id} plain onPress={() => toggle($, 'steps-' + r.id, stepsOpen)}>
                 <Text size="caption" color={C.caption}>
@@ -3766,12 +3980,47 @@ export const register: Register = (on, options) => {
       </Box>
     )
 
+    // v65: what the "on hold" count opens.
+    const holdBody = () => (
+      <Box flexDirection="column" gap={1}>
+        <Text size="caption" color={C.caption}>Sessions waiting on someone else, like a client. They stay open and aren't counted as working. Each one comes back by itself when something new happens in it.</Text>
+        {holds.length === 0 && <Text color={C.caption}>Nothing on hold. Press "⏸ On hold" on a session that is waiting on someone else to put it here.</Text>}
+        {holds.map(r => {
+          const who = waitingOnOther(r)
+          const link = r.link !== '' ? r.link : /^local_[\w-]+$/.test(r.id) ? 'claude://claude.ai/epitaxy/' + r.id : ''
+          return (
+            <Box key={'hold-row-' + r.id} flexDirection="column" gap={0} paddingX={1} paddingY={0} borderStyle="round" borderColor={C.line}>
+              {r.link !== '' ? (
+                <Button key={'open-' + r.id} plain onPress={() => openSession($, r.link)}>
+                  <Text bold color={C.navy} maxLines={2} wrap="truncate-end">
+                    {r.title}
+                  </Text>
+                </Button>
+              ) : (
+                <Text bold color={C.navy} maxLines={2} wrap="truncate-end">
+                  {r.title}
+                </Text>
+              )}
+              <Text size="caption" color={C.caption} maxLines={2} wrap="truncate-end">
+                {(who !== '' ? 'Waiting on ' + who + ' · ' : r.bucket === 'needs' && detail(r) !== '' ? 'Asked you: ' + detail(r) + ' · ' : '') + 'put on hold ' + agoMs(isTime(r.holdAt) ? r.holdAt : now, now)}
+              </Text>
+              <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+                {colorButton('hold-back-' + r.id, 'Bring back', C.needs, C.white, C.needs, () => setHold($, r, false))}
+                {colorButton('hold-arch-' + r.id, 'Archive it', C.doneGreen, C.white, C.doneGreen, () => archiveMany($, [r.id], link))}
+              </Box>
+            </Box>
+          )
+        })}
+      </Box>
+    )
+
     const actNow = shown.filter(r => r.bucket === 'needs')
     const canIgnore = shown.filter(r => r.bucket !== 'needs')
 
     const archivedShown = archived.slice(0, ui.libraryShown)
     const extras = (
       <Box flexDirection="column" gap={1}>
+        {holds.length > 0 && collapsible('hold', `⏸ On hold (${holds.length})`, holdBody)}
         {ideas.length > 0 &&
           filter !== 'ideas' &&
           collapsible('ideas', `💡 Ideas folder (${ideas.length})`, ideasBody)}
@@ -3795,6 +4044,11 @@ export const register: Register = (on, options) => {
                   <Button key={'older-idea-' + r.id} variant="secondary" onPress={() => setIdea($, r, true)}>
                     💡 Ideas
                   </Button>
+                  {r.bucket !== 'done' && (
+                    <Button key={'older-hold-' + r.id} variant="secondary" onPress={() => setHold($, r, true)}>
+                      ⏸ On hold
+                    </Button>
+                  )}
                   <Button key={'older-arch-' + r.id} variant="secondary" onPress={() => archiveMany($, [r.id])}>
                     Archive
                   </Button>
@@ -3851,7 +4105,7 @@ export const register: Register = (on, options) => {
         {filter !== '' && (
           <Box flexDirection="row" gap={1} alignItems="center" justifyContent="space-between">
             <Text size="caption">
-              {'Showing only: ' + (filter === 'needs' ? 'need you' : filter === 'working' ? 'Claude is working' : filter === 'ideas' ? 'your Ideas folder' : filter === 'archived' ? 'archived sessions' : 'ready to archive')}
+              {'Showing only: ' + (filter === 'needs' ? 'need you' : filter === 'working' ? 'Claude is working' : filter === 'hold' ? 'sessions on hold' : filter === 'ideas' ? 'your Ideas folder' : filter === 'archived' ? 'archived sessions' : 'ready to archive')}
             </Text>
             <Button key="show-all" variant="secondary" onPress={() => setFilter($, '')}>
               Show all
@@ -3876,6 +4130,18 @@ export const register: Register = (on, options) => {
           {header}
           {sectionTitle(`Archived (${archived.length})`)}
           {archivedBody()}
+          {footer}
+        </Box>
+      )
+    }
+
+    // v65: the "on hold" count opens the sessions on hold.
+    if (filter === 'hold') {
+      return (
+        <Box flexDirection="column" gap={1}>
+          {header}
+          {sectionTitle(`⏸ On hold (${holds.length})`)}
+          {holdBody()}
           {footer}
         </Box>
       )
@@ -3969,6 +4235,8 @@ export const internals = {
   sortOut,
   loadMarks,
   stamp,
+  holdState,
+  settleHolds,
   hurryOf,
   FAST_FACTOR,
   CODE_VERSION,

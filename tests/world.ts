@@ -3,7 +3,7 @@
 // small stand-in for the Claude app (its session list and its speed switches).
 import { mock } from 'claude-code/testing'
 
-export const CODE = 64
+export const CODE = 65
 // Settings with every automatic action on: how the panel worked up to v57, and
 // how its owner's own copy is set. A new install starts from DEFAULTS instead.
 export const ALL_ON = { autoSwitchModel: true, autoResume: true, askStepMinutes: true, askStatusLine: false, scheduledTitles: 'Daily digest|Reply check', aiReads: true }
@@ -123,6 +123,10 @@ export function fakeApp(list: Sess[]) {
       if (s.busy) s.heldModel = e.model
       else s.model = e.model
       return text('Model set.')
+    }
+    if (tool.endsWith('unarchive_session')) {
+      if (s) s.isArchived = false
+      return text('Brought back.')
     }
     if (tool.endsWith('archive_session') && !tool.endsWith('unarchive_session')) {
       if (s?.refuseArchive) return text(s.refuseArchive, true)

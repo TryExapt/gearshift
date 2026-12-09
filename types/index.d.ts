@@ -24,6 +24,16 @@ export type SessionRow = {
   guess?: { at: number; minutes: number; steps: number }
   /** v33: the user set this session aside in the Ideas folder. */
   isIdea?: boolean
+  /** v65: the user put this session on hold (it waits on someone else). */
+  isHold?: boolean
+  /** v65: when it was put on hold (kept while the mark exists). */
+  holdAt?: number
+  /** v65: it was on hold, and something new has happened in it since. */
+  holdEnded?: boolean
+  /** v65: the session's last activity as the user saw it when they pressed On hold. */
+  holdSeen?: string
+  /** v65: when a hold ended by itself (the "Back from On hold" note shows for a day). */
+  holdEndedAt?: number
   /** The session's step list (from its task list), when it has one. */
   progress?: Progress
   /** Speed settings of a running session (v18), from the app's get_session. */
