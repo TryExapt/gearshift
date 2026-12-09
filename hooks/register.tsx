@@ -3551,7 +3551,7 @@ export const register: Register = (on, options) => {
           <Text bold color={nNeeds > 0 ? C.needs : C.navy}>
             {nNeeds > 0 ? `${nNeeds} need${nNeeds === 1 ? 's' : ''} you` : 'All clear'}
           </Text>
-          <Text dimColor>{`${nWorking} working · ${nWaiting} waiting · ${nDone} ready to archive` + (holds.length > 0 ? ` · ${holds.length} on hold` : '')}</Text>
+          <Text dimColor>{`${nWorking} working · ${nWaiting > 0 ? nWaiting + ' waiting · ' : ''}${nDone} ready to archive` + (holds.length > 0 ? ` · ${holds.length} on hold` : '')}</Text>
           {first !== undefined && first.link !== '' && <Button key={'open-' + first.id} plain onPress={() => openSession($, first.link)}>{first.title}</Button>}
         </Box>
       )

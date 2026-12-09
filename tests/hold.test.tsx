@@ -19,7 +19,7 @@ const WAITING = (who: string) => `[user] go\n[assistant] ## What we did\n- Email
 const ASKS = "[user] go\n[assistant] ## What's left\n**For you:** Pick the logo.\n\n⏳ Not yet: waiting on you"
 // A session that waits on a client: not running, nothing for the user.
 const waits = (id: string, who = 'Sam', over: Record<string, unknown> = {}) =>
-  row(id, { isRunning: false, bucket: 'waiting', status: '⏳ Not yet: waiting on ' + who, hasRecap: true, forYou: 'Nothing right now.', progress: undefined, ...over })
+  row(id, { isRunning: false, bucket: 'working', status: '⏳ Not yet: waiting on ' + who, hasRecap: true, forYou: 'Nothing right now.', progress: undefined, ...over })
 const widget = async ($: any) => {
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface: 'terminal' })
   const t = (await until(ui, { type: 'Text', text: /working ·/ }))?.text
