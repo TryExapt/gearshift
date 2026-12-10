@@ -1,6 +1,6 @@
 {
   "name": "gearshift",
-  "version": "0.4.5",
+  "version": "0.5.0",
   "description": "Gearshift, by Exapt (unofficial mod for Claude Code): see if finishing faster is worth the cost with Hurry, and every session at a glance as needs you, working or done.",
   "author": {
     "name": "Exapt",
@@ -17,6 +17,12 @@
       "type": "boolean",
       "title": "Switch models by itself",
       "description": "Put each session on the model Gearshift recommends, without asking. Off: it recommends and you press the button.",
+      "default": false
+    },
+    "freshOnSwitch": {
+      "type": "boolean",
+      "title": "Start fresh when switching models",
+      "description": "Before a model or fast mode switch on a long thread, it writes a short brief and clears itself, so Claude does not re-read all of it at full price.",
       "default": false
     },
     "autoResume": {

@@ -48,6 +48,8 @@ export type SessionRow = {
   auto?: { step: string; model: string; no?: string }
   /** v38: the user pressed Hurry: the model they chose (Opus + fast mode); the panel never switches it back. */
   hurry?: { model: string; at: number }
+  /** v71: a fresh start is under way before a switch: when it was asked for, and what it switches to. */
+  fresh?: { at: number; to: string }
   /** v44: the app refused to put a Hurry session on Opus or fast mode (its words); the panel keeps trying. */
   hurryNo?: string
   /** v44: how many tokens this session has been using, from its own transcript, for the cost estimate. */

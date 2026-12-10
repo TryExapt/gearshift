@@ -9,7 +9,7 @@ test('settings: a new install gets the safe defaults', async () => {
   for (const bad of [undefined, null, 0, 'x', [], [true]]) {
     expect(I.readSettings(bad)).toEqual(I.DEFAULTS)
   }
-  expect(I.DEFAULTS).toEqual({ autoSwitchModel: false, autoResume: false, askStepMinutes: false, askStatusLine: true, scheduledTitles: [], aiReads: true, debugTools: false })
+  expect(I.DEFAULTS).toEqual({ autoSwitchModel: false, freshOnSwitch: false, autoResume: false, askStepMinutes: false, askStatusLine: true, scheduledTitles: [], aiReads: true, debugTools: false })
 })
 
 test('settings: booleans and "true"/"false" strings are read; anything else falls back', async () => {

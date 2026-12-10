@@ -30,6 +30,7 @@ No more digging through tabs to find the one that needs you.
 Gearshift reads what each session is doing and recommends the model that fits it, with a one-line reason and a button to switch. It never switches by itself unless you turn that on in the settings, and even then it never moves a session off Fable by itself.
 
 ![Gearshift panel](docs/screenshot.png)
+<!-- Screenshot placeholder: add docs/screenshot.png -->
 
 ## Install
 
@@ -54,6 +55,7 @@ Open `/config` and find Gearshift. A new install is careful: it recommends, and 
 | Setting | New install | What it does |
 | --- | --- | --- |
 | Switch models by itself | Off | Puts each session on the recommended model without asking. |
+| Start fresh when switching models | Off | Before a model or fast mode switch on a long thread (about 60,000 tokens or more), the session writes a short brief of what it still needs, clears itself and carries on from the brief. See "Start fresh" below. |
 | Restart cut-off sessions after a quit | Off | After you reopen Claude, tells sessions the quit cut off to carry on. Off: their card offers **Restart it**. |
 | Ask Claude for step times | Off | Adds one line to Claude's instructions asking for minutes per step, for a better time left. |
 | Ask Claude for a status line | On | Adds one line asking Claude to end each reply with a short "Status:" line Gearshift reads. |
@@ -61,6 +63,20 @@ Open `/config` and find Gearshift. A new install is careful: it recommends, and 
 | Quick AI reads | On | Small, low-cost model calls on your own Claude account for where an old session stands, rough time left and the best model. Off: no model calls at all. |
 
 If a value in your settings file is the wrong kind (for example text where on/off is expected), Claude Code refuses to load the mod and names the setting. Fix it in `/config`.
+
+## Start fresh when switching models
+
+Claude keeps a low-cost memory of each thread, but only for the model and speed it is on. The first reply after you switch model, or turn fast mode on or off, re-reads the whole thread at full price. In a long thread that is real money, and every later reply keeps re-reading all of it.
+
+With **Start fresh when switching models** on, a switch Gearshift makes on a long thread (its buttons, Hurry, or the automatic switch) goes like this:
+
+1. Gearshift asks the session to write a short brief: the goal, what is done, the steps left, the files and decisions that matter, and anything waiting on you.
+2. The session clears its own conversation. Your Claude app may ask you to allow this, and it keeps an **Undo clear**.
+3. Gearshift switches the model and tells the session to carry on from the brief.
+
+Short threads just switch as before. If the session does not write its brief within 15 minutes, or the clear is not allowed, it is switched the usual way. Briefs are kept as files in `~/.claude/gearshift-briefs`. A switch you make in the app's own model menu is not covered: Gearshift only sees its own switches.
+
+A brief is a summary, so some detail from the old conversation is left behind. That is the trade for the saving.
 
 ## What it reads and changes
 

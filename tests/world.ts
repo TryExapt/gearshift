@@ -3,7 +3,7 @@
 // small stand-in for the Claude app (its session list and its speed switches).
 import { mock } from 'claude-code/testing'
 
-export const CODE = 70
+export const CODE = 71
 // Settings with every automatic action on: how the panel worked up to v57, and
 // how its owner's own copy is set. A new install starts from DEFAULTS instead.
 export const ALL_ON = { autoSwitchModel: true, autoResume: true, askStepMinutes: true, askStatusLine: false, scheduledTitles: 'Daily digest|Reply check', aiReads: true }
@@ -88,6 +88,8 @@ export type Sess = {
   refuseFast?: string
   /** The app's words when it refuses an archive. */
   refuseArchive?: string
+  /** The app's words when it refuses a message to the session. */
+  refuseMessage?: string
 }
 
 const DONE = "## What we did\n- Things.\n\n## What's left\n**For you:** Nothing right now.\n\n✅ OK to archive"
@@ -118,7 +120,7 @@ export function fakeApp(list: Sess[]) {
     if (tool.endsWith('list_events')) return text(s?.events ?? '[user] go\n[assistant] ' + DONE)
     if (tool.endsWith('get_session')) {
       if (!s) return text('Error: no such session', true)
-      return text(JSON.stringify({ sessionId: s.id, model: s.model ?? SONNET, effort: 'medium', fastMode: { state: s.fast ? 'on' : 'off' } }))
+      return text(JSON.stringify({ sessionId: s.id, model: s.model ?? SONNET, effort: 'medium', fastMode: { state: s.fast ? 'on' : 'off' }, ...(s.state ? { state: s.state } : {}) }))
     }
     if (tool.endsWith('set_session_model')) {
       if (!s) return text('Error: no such session', true)
@@ -135,6 +137,11 @@ export function fakeApp(list: Sess[]) {
       if (s?.refuseArchive) return text(s.refuseArchive, true)
       if (s) s.isArchived = true
       return text('Archived.')
+    }
+    if (tool.endsWith('send_message')) {
+      if (!s) return text('Error: no such session', true)
+      if (s.refuseMessage) return text(s.refuseMessage, true)
+      return text('Sent.')
     }
     if (tool.endsWith('set_session_fast_mode')) {
       if (!s) return text('Error: no such session', true)
