@@ -61,9 +61,10 @@ test('recap reading: only what Claude said after the user last wrote counts', as
 
 test("time left: Claude's own estimates, scaled by real pace, and 40% less in fast mode", async () => {
   const p = progress() as any
-  // 25 min of estimates left x pace 50/45, minus the 10 min already spent on the current step.
+  // 25 min of estimates left x pace 54/45 (trusted 45/65 of the way, v76),
+  // minus the 10 min already spent on the current step.
   const left = I.minutesLeft(p, NOW)!
-  expect(Math.round(left * 10) / 10).toBe(17.8)
+  expect(Math.round(left * 10) / 10).toBe(18.5)
   const r = row('a', { speed: speed(SONNET) }) as any
   expect(I.fmtMinutes(I.rowMinutesLeft(r, NOW)!)).toBe('20 min')
   // The model alone does not change the time; fast mode does.
@@ -99,15 +100,15 @@ test('what each card says: time at recommended speed, what Hurry saves, what it 
   // With the session's own token use, the cost is in dollars.
   const burn = { inPerMin: 100, outPerMin: 2000, readPerMin: 400000, writePerMin: 10000, ctx: 150000, isFast: false, at: NOW }
   const withBurn = { ...r, burn }
-  // 17.8 min x ($0.4008 - $0.1002 a minute) + one re-read of 150,000 tokens ($2.39) = $7.73.
-  expect(Math.round(I.hurryExtra(withBurn, NOW, 'sonnet')! * 100) / 100).toBe(7.73)
+  // 18.5 min x ($0.4008 - $0.1002 a minute) + one re-read of 150,000 tokens ($2.39) = $7.93.
+  expect(Math.round(I.hurryExtra(withBurn, NOW, 'sonnet')! * 100) / 100).toBe(7.93)
   expect(I.speedTalk(withBurn, NOW, 'sonnet').offer).toBe('Hurry (Opus + fast mode): about 10 min left, saves about 10 min. Costs about $8 more than Sonnet (estimate).')
   // Already in Hurry: no switching cost any more.
   const inHurry = { ...withBurn, hurry: { model: OPUS, at: NOW } }
-  expect(Math.round(I.hurryExtra(inHurry, NOW, 'sonnet')! * 100) / 100).toBe(5.34)
+  expect(Math.round(I.hurryExtra(inHurry, NOW, 'sonnet')! * 100) / 100).toBe(5.55)
   const on = I.speedTalk(inHurry, NOW, 'sonnet')
   expect(on.on).toBe('Hurry speed: about 10 min left. Recommended speed would be about 20 min, so Hurry saves about 10 min.')
-  expect(on.onCost).toBe('Costs about $5 more than Sonnet for the rest of this work (estimate). Hurry stays on until you press Back to recommended.')
+  expect(on.onCost).toBe('Costs about $6 more than Sonnet for the rest of this work (estimate). Hurry stays on until you press Back to recommended.')
   // Nothing to go on: no made-up number.
   expect(I.hurryExtra({ ...withBurn, burn: { ...burn, inPerMin: 0, outPerMin: 0, readPerMin: 0, writePerMin: 0 } }, NOW, 'sonnet')).toBeUndefined()
   expect(I.hurryExtra({ ...withBurn, progress: undefined }, NOW, 'sonnet')).toBeUndefined()
@@ -207,8 +208,8 @@ test("the step list is rebuilt from the session's own plan calls", async () => {
   ])!
   expect(p.steps.map(x => x.status)).toEqual(['done', 'now'])
   expect(p.steps[0]).toMatchObject({ startedAt: min(30), doneAt: min(18), minutes: 10 })
-  // 20 min estimate x pace 12/10, minus 18 min spent = 6 min.
-  expect(Math.round(I.minutesLeft(p, NOW)!)).toBe(6)
+  // 20 min estimate x pace 12/10 (trusted 10/30 of the way, v76), minus 18 min spent = 3 min.
+  expect(Math.round(I.minutesLeft(p, NOW)!)).toBe(3)
   const wrapped = I.replay([
     { t: min(30), name: 'update_plan', input: { items: [{ content: 'One', status: 'in_progress' }] } },
     { t: min(5), name: 'wrap_up', input: { recap: 'Waiting for you: your OK.', ask: 'OK?' } },
@@ -388,4 +389,41 @@ test('v70: the panel\'s own session is working whenever the app or its file says
   expect(I.bucketOf(own, '', '', false, false)).toBe('working')
   // Working per the app beats an old waiting-on-you line too.
   expect(I.bucketOf(own, 'Answer it', '⏳ Not yet: waiting on you', true, true)).toBe('working')
+})
+
+// v76 (Dec 11, 2026): a real plan from one session. Steps 1
+// and 2 (3 and 10 min) were checked off together 13 min in; the panel charged
+// all 13 min to the 3-minute step, stretched the 105 min left by 2.5x and
+// showed 4 hrs 20 min. Claude's own sum was 1 hr 45 min.
+test('time left: steps checked off together share the time, and one short step does not stretch the rest', async () => {
+  const t0 = min(30)
+  const t1 = t0 + 13 * 60000
+  const items = (a: string, b: string, c: string) => [
+    { content: 'Check for existing editor session', status: a, minutes: 3 },
+    { content: 'Create worktree and find editor code', status: b, minutes: 10 },
+    { content: 'Fix #1: auto-refresh preview after save', status: c, minutes: 20 },
+    { content: 'Fix #3: change wording on import page', status: 'pending', minutes: 25 },
+    { content: 'Add picture-size choice to editor', status: 'pending', minutes: 35 },
+    { content: 'Test, push branch, share preview', status: 'pending', minutes: 25 },
+  ]
+  const p = I.replay([
+    { t: t0, name: 'update_plan', input: { scope: 'continuation', items: items('in_progress', 'pending', 'pending') } },
+    { t: t1, name: 'update_plan', input: { scope: 'continuation', items: items('completed', 'completed', 'in_progress') } },
+  ])!
+  const took = p.steps.slice(0, 2).map(x => Math.round(((x.doneAt! - x.startedAt!) / 60000) * 10) / 10)
+  expect(took).toEqual([3, 10])
+  // Right after the update: Claude's 105 min, not 262.
+  expect(Math.round(I.minutesLeft(p, t1)!)).toBe(105)
+  // The same split works for done: [1, 2] in one call.
+  const q = I.replay([
+    { t: t0, name: 'update_plan', input: { scope: 'continuation', items: items('in_progress', 'pending', 'pending') } },
+    { t: t1, name: 'update_plan', input: { done: [1, 2], start: 3 } },
+  ])!
+  expect(Math.round(I.minutesLeft(q, t1)!)).toBe(105)
+  // A single short step that really ran long moves the rest only a little.
+  const r = I.replay([
+    { t: t0, name: 'update_plan', input: { scope: 'continuation', items: items('in_progress', 'pending', 'pending') } },
+    { t: t1, name: 'update_plan', input: { advance: true } },
+  ])!
+  expect(I.minutesLeft(r, t1)!).toBeLessThan(160)
 })

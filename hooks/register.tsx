@@ -30,7 +30,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 75
+const CODE_VERSION = 76
 // v74 (Dec 10, 2026: "It's saying that it needs an answer, but when I click on
 // it, it's working"): a quick check every 20 seconds reads only the app's
 // session list, so a card whose session started working again (a /compact, a
@@ -107,6 +107,11 @@ const PROGRESS_MS = 60 * 1000
 const PROGRESS_DAYS = 3
 const STEP_CAP_MIN = 45
 const ROUGH_STEP_MIN = 10
+// v76 (Dec 11, 2026: the panel said 4 hrs 20 min left where Claude's own steps
+// added up to 1 hr 45 min): how many minutes of finished, estimated work it
+// takes before the real pace counts fully. A 3-minute step that ran 13 minutes
+// no longer stretches every step left by 2.5x.
+const PACE_TRUST_MIN = 20
 // ---------- Settings (plugin.json "userConfig") ----------
 // Each automatic action that changes another session is a setting, off for a
 // new install; the person turns on what they want in /config. A missing,
@@ -572,6 +577,29 @@ function finishNow(steps: PlanStep[], t: number): void {
   }
 }
 
+// v76: Claude often checks off two or more steps in one update without ever
+// marking the later ones as started. All the time since the first of them
+// started was then charged to that first step alone (a 3-minute step "took"
+// 13 minutes). Share that time out over the batch, in plan order, in
+// proportion to Claude's estimates.
+function spreadBatch(steps: PlanStep[], t: number): void {
+  const batch = steps.filter(s => s.status === 'done' && s.doneAt === t)
+  if (batch.length < 2) return
+  const from = Math.min(...batch.map(s => s.startedAt ?? t))
+  if (!(from < t)) return
+  const known = batch.map(s => s.minutes).filter((m): m is number => m !== undefined)
+  const fill = known.length ? known.reduce((a, m) => a + m, 0) / known.length : 1
+  const weights = batch.map(s => s.minutes ?? fill)
+  const sum = weights.reduce((a, w) => a + w, 0)
+  let at = from
+  batch.forEach((s, i) => {
+    const end = i === batch.length - 1 ? t : at + ((t - from) * weights[i]) / sum
+    s.startedAt = at
+    s.doneAt = end
+    at = end
+  })
+}
+
 function startStep(s: PlanStep | undefined, t: number): void {
   if (!s) return
   s.status = 'now'
@@ -600,6 +628,7 @@ function replay(events: PlanEvent[]): Progress | undefined {
           if (s.status !== 'done') s.doneAt = undefined
           return s
         })
+        spreadBatch(steps, ev.t)
         p = { steps, startedAt: isNew || !p ? ev.t : p.startedAt, updatedAt: ev.t, recap: '', isBlocked: false, isWrapped: false }
         continue
       }
@@ -618,6 +647,7 @@ function replay(events: PlanEvent[]): Progress | undefined {
             if (s.startedAt === undefined) s.startedAt = ev.t
           }
         }
+      if (Array.isArray(inp.done)) spreadBatch(p.steps, ev.t)
       if (typeof inp.start === 'number') {
         for (const s of p.steps) if (s.status === 'now') s.status = 'todo'
         startStep(p.steps[inp.start - 1], ev.t)
@@ -652,7 +682,8 @@ function stepMinutes(s: PlanStep): number | undefined {
 }
 
 // Minutes left: Claude's estimates for the steps left, scaled by how the
-// finished steps compared with their estimates; without estimates, the
+// finished steps compared with their estimates (less so while few minutes of
+// work are finished); without estimates, the
 // average real time of a finished step times the steps left.
 function minutesLeft(p: Progress, now: number): number | undefined {
   const left = p.steps.filter(s => s.status !== 'done')
@@ -667,7 +698,8 @@ function minutesLeft(p: Progress, now: number): number | undefined {
     if (pairs.length > 0) {
       const est = pairs.reduce((a, s) => a + (s.minutes ?? 0), 0)
       const act = pairs.reduce((a, s) => a + (stepMinutes(s) ?? 0), 0)
-      if (est > 0) ratio = Math.min(2.5, Math.max(0.5, act / est))
+      // v76: trust the measured pace only as far as there is enough of it.
+      if (est > 0) ratio = 1 + (Math.min(2.5, Math.max(0.5, act / est)) - 1) * (est / (est + PACE_TRUST_MIN))
     }
     const total = left.reduce((a, s) => a + (s.minutes ?? 0), 0) * ratio
     return Math.max(left.length, total - curElapsed)

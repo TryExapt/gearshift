@@ -3,7 +3,7 @@
 // small stand-in for the Claude app (its session list and its speed switches).
 import { mock } from 'claude-code/testing'
 
-export const CODE = 75
+export const CODE = 76
 // Settings with every automatic action on: how the panel worked up to v57, and
 // how its owner's own copy is set. A new install starts from DEFAULTS instead.
 export const ALL_ON = { autoSwitchModel: true, autoResume: true, askStepMinutes: true, askStatusLine: false, scheduledTitles: 'Daily digest|Reply check', aiReads: true }
@@ -18,7 +18,7 @@ export const FABLE = 'claude-fable-5-2'
 // Six steps, three done, 25 minutes of estimates left: about 20 min at normal
 // speed and about 10 min in fast mode (see the time-left tests).
 export const steps = [
-  { text: 'Read how the invite works', status: 'done', minutes: 10, startedAt: min(60), doneAt: min(48) },
+  { text: 'Read how the invite works', status: 'done', minutes: 10, startedAt: min(64), doneAt: min(48) },
   { text: 'Build the invite tool', status: 'done', minutes: 20, startedAt: min(48), doneAt: min(25) },
   { text: 'Test it on the test database', status: 'done', minutes: 15, startedAt: min(25), doneAt: min(10) },
   { text: 'Reviewer check', status: 'now', minutes: 10, startedAt: min(10) },
