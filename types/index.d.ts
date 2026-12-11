@@ -72,6 +72,8 @@ export type Burn = {
   writePerMin: number
   /** Size of the conversation Claude re-reads on each reply (tokens). */
   ctx: number
+  /** v75: the part of ctx every reply carries before the thread itself (instructions, tools, project rules). */
+  base?: number
   /** The session's latest reply really ran in fast mode. */
   isFast: boolean
   /** When that latest reply was (ms). */

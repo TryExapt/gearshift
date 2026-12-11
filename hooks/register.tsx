@@ -30,7 +30,11 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 73
+const CODE_VERSION = 75
+// v74 (Dec 10, 2026: "It's saying that it needs an answer, but when I click on
+// it, it's working"): a quick check every 20 seconds reads only the app's
+// session list, so a card whose session started working again (a /compact, a
+// reply) leaves "needs you" within seconds, not up to a minute later.
 // v18 (Nov 29, 2026): Go faster and Fable buttons on running cards.
 // One click switches the session itself (the app may ask "Allow?" once).
 const GET = 'mcp__ccd_session_mgmt__get_session'
@@ -832,6 +836,10 @@ function burnOf(all: Usage[]): Burn | undefined {
     readPerMin: Math.round(sum(u => u.read) / minutes),
     writePerMin: Math.round(sum(u => u.write) / minutes),
     ctx: last.inTok + last.read + last.write,
+    // v75: the smallest any reply of this session ever re-read: what every
+    // reply carries before the thread itself (Claude's instructions, the tools,
+    // the project's rules). No summary can shrink that part.
+    base: Math.min(...list.map(u => u.inTok + u.read + u.write)),
     isFast: last.isFast,
     at: last.t,
   }
@@ -2966,7 +2974,11 @@ async function freshFirst($: EngineInterface, r: SessionRow, want: FreshWant, fr
       }
     }
     const ctx = r.burn?.ctx ?? 0
-    if (ctx < FRESH_MIN_CTX) return false
+    // v75 (Dec 11, 2026: "when I go to hit the button, nothing happens"): a
+    // session 16 seconds old counted as a long thread, because its first reply
+    // already re-read 115,000 tokens of instructions and tools. Only the
+    // thread's own part counts.
+    if (ctx - Math.min(ctx, r.burn?.base ?? 0) < FRESH_MIN_CTX) return false
     const cur = modelPickOf(r.speed?.model ?? '')
     const pend: FreshWant = {}
     if (want.model !== undefined && modelPickOf(want.model) !== cur) pend.model = want.model
@@ -3120,6 +3132,17 @@ async function freshTick($: EngineInterface): Promise<void> {
           continue
         }
         if (rec.done !== undefined) continue
+        // v75: already on the model it was waiting to move to (picked in the
+        // app's own model menu): nothing left to do, so nothing is shrunk.
+        if (r && rec.compacted === undefined && rec.model !== undefined && rec.fast === undefined) {
+          const live = await liveModel($, id === myId ? 'self' : id)
+          if (live !== '' && modelPickOf(live) === modelPickOf(rec.model)) {
+            await $.store.set(key, { at: rec.at, ctx: rec.ctx, done: now } satisfies FreshRec)
+            if (modelPickOf(r.speed?.model ?? '') !== modelPickOf(live)) await patchRow($, id, x => ({ ...x, speed: { ...(x.speed ?? { fast: '', fastBlocked: '', effort: '' }), model: live } }))
+            void freshLog($, id.slice(6, 14) + ' is already on ' + PICK_NAME[modelPickOf(rec.model) || 'opus'] + ', nothing to do')
+            continue
+          }
+        }
         active.add(id)
         if (id === myId && rec.compacted === undefined) {
           if (!freshSeen.has(id)) {
@@ -3191,7 +3214,19 @@ async function setFast($: EngineInterface, r: SessionRow, isOn: boolean, isQuiet
   }
 }
 
-async function setModel($: EngineInterface, r: SessionRow, model: string, auto?: { why: string; subject: string }): Promise<void> {
+// v75: the wait for a fresh start is ended: the switch it held is made now,
+// the plain way. Fast mode it was holding is set too.
+async function freshEnd($: EngineInterface, r: SessionRow): Promise<void> {
+  const key = FRESH_KEY + r.id
+  const rec = await freshGet($, key)
+  if (rec && rec.done === undefined) {
+    await $.store.set(key, { at: rec.at, ctx: rec.ctx, done: await $.clock.now() } satisfies FreshRec)
+    if (rec.fast !== undefined) await rawFast($, r, rec.fast)
+  }
+  await dropFreshRow($, r.id)
+}
+
+async function setModel($: EngineInterface, r: SessionRow, model: string, auto?: { why: string; subject: string }, isNow = false): Promise<void> {
   if (isDemo) return auto ? undefined : demoPress($, 'model', model)
   const isFable = model === FABLE_MODEL
   const chosen: Pick = modelPickOf(model) || 'opus'
@@ -3203,7 +3238,10 @@ async function setModel($: EngineInterface, r: SessionRow, model: string, auto?:
     if (r.id === myId && auto) return
     // v71: a long thread writes its brief and clears itself first; the panel
     // switches it once that is done.
-    if (await freshFirst($, r, { model }, auto ? 'auto' : '')) {
+    if (isNow) {
+      await freshEnd($, r)
+      void freshLog($, r.id.slice(6, 14) + ' switched now, without waiting to be shrunk')
+    } else if (await freshFirst($, r, { model }, auto ? 'auto' : '')) {
       if (auto) {
         await patchRow($, r.id, x => ({ ...x, auto: { step: auto.subject, model } }))
         return
@@ -3336,6 +3374,55 @@ async function setHurry($: EngineInterface, r: SessionRow, isOn: boolean): Promi
   }
 }
 
+
+// v74: the app's own running state, checked often and cheaply. Only facts from
+// the app move a card here: running or working -> working, an open question
+// card -> needs you. A session that stopped running gets a full check instead,
+// so an old recap never decides its new place.
+export async function quickStateCheck($: EngineInterface): Promise<void> {
+  if (isDemo || isLocked('refresh', REFRESH_LOCK_MS)) return
+  const snap = await read($, snapshot)
+  if (snap.checkedAt === 0) return
+  let list: any[]
+  try {
+    list = await listSessions($, { include_archived: false, limit: 60 })
+  } catch {
+    return
+  }
+  const byId = new Map(list.map(s => [String(s.sessionId), s] as [string, any]))
+  const moves = new Map<string, { isRunning: boolean; appState: string; bucket: string }>()
+  let hasStopped = false
+  for (const r of snap.rows) {
+    const s = byId.get(r.id)
+    if (!s || r.isArchived || r.id === myId) continue
+    const appState = typeof s.state === 'string' ? s.state : ''
+    const isRunning = Boolean(s.isRunning)
+    if (isRunning === r.isRunning && appState === (r.appState ?? '')) continue
+    if (!isRunning && appState !== 'working' && appState !== 'needs_input') {
+      hasStopped = true
+      continue
+    }
+    const waitingNow = recapCache.get(r.id)?.waitingNow ?? false
+    const at = String(s.lastActivityAt ?? r.lastActivityAt)
+    const bucket = bucketOf({ isRunning, isArchived: false, lastActivityAt: at, appState }, r.forYou, r.status, r.hasRecap, waitingNow)
+    moves.set(r.id, { isRunning, appState, bucket })
+  }
+  if (moves.size > 0) {
+    await upd($, x => ({
+      ...x,
+      rows: stamp(
+        x.rows.map(r => {
+          const m = moves.get(r.id)
+          if (!m) return r
+          const { appState: _old, ...rest } = r
+          return { ...rest, isRunning: m.isRunning, ...(m.appState !== '' ? { appState: m.appState } : {}), bucket: m.bucket }
+        }),
+      ),
+    }))
+    await publish($)
+  }
+  if (hasStopped) await refresh($, true)
+}
 
 let earlyFails = 0
 let isRetryWaiting = false
@@ -3709,7 +3796,7 @@ function setUp($: EngineInterface, why: string): void {
   void selfSession($)
   void syncFromShared($).then(() => refresh($, false))
   $.clock.every(REFRESH_MS, () => void refresh($, false))
-  $.clock.every(SYNC_MS, () => void syncFromShared($))
+  $.clock.every(SYNC_MS, () => void syncFromShared($).then(() => quickStateCheck($)))
   $.clock.every(PROGRESS_MS, () => void progressTick($))
   $.clock.every(SYNC_MS, () => void freshTick($))
 }
@@ -4146,8 +4233,12 @@ export const register: Register = (on, options) => {
       if (curPick === 'fable') parts.push(tag('fable-tag-' + r.id, '✦ On Fable', L.onTint, L.onText))
 
       // v71: a fresh start is under way.
+      // v75: it says the press was taken and when the switch happens.
+      const isMoving = r.fresh !== undefined
       if (r.fresh !== undefined) {
-        notes.push({ text: `Starting fresh${r.fresh.to !== '' ? ' on ' + r.fresh.to : ''}: this long thread is first shrunk to a summary of what still matters (between replies), so Claude does not re-read all of it at full price after the switch.`, color: L.text })
+        const to = r.fresh.to
+        parts.push(tag('fresh-tag-' + r.id, `⏳ ${to !== '' ? 'Moving to ' + to : 'Starting fresh'} ${r.isRunning ? 'when this reply ends' : 'in a moment'}`, L.onTint, L.onText))
+        notes.push({ text: `Starting fresh${to !== '' ? ' on ' + to : ''}: this long thread is first shrunk to a summary of what still matters (between replies), so Claude does not re-read all of it at full price after the switch.${r.isRunning ? ' Claude is mid-reply, so that happens when this reply ends.' : ''}`, color: L.text })
       }
 
       // ---- 1. The recommended model, and the time left at that speed ----
@@ -4160,7 +4251,10 @@ export const register: Register = (on, options) => {
         const name = PICK_NAME[want]
         const why = best.why
         const auto = r.auto !== undefined && r.auto.step === best.subject && r.auto.model === PICK_MODEL[want] ? r.auto : undefined
-        const switchButton = () => colorButton((want === 'fable' ? 'fable-on-' : 'model-on-') + r.id, `${want === 'fable' ? '✦ ' : ''}Switch to ${name}`, L.line, L.tint, L.text, () => setModel($, r, PICK_MODEL[want]))
+        const switchButton = () =>
+          isMoving
+            ? colorButton('model-now-' + r.id, `Switch to ${name} now, without the summary`, L.line, L.tint, L.text, () => setModel($, r, PICK_MODEL[want], undefined, true))
+            : colorButton((want === 'fable' ? 'fable-on-' : 'model-on-') + r.id, `${want === 'fable' ? '✦ ' : ''}Switch to ${name}`, L.line, L.tint, L.text, () => setModel($, r, PICK_MODEL[want]))
         if (curPick === want) {
           notes.push({ text: `You're on ${name} because it's the right model for this work${auto && !auto.no ? ' (switched for you)' : ''}. ${why}`, color: L.onNote })
         } else if (curPick === 'fable') {

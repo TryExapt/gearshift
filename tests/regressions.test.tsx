@@ -95,3 +95,21 @@ test('moving from the earlier build: its Ideas folder and open method are carrie
   expect(w.store.get('idea:local_a')).toMatchObject({ on: false })
   await ui.unmount()
 })
+
+// v74 (Dec 10, 2026): "It's saying that it needs an answer, but when I click on
+// it, it's working." The card waited up to a minute for the next full check.
+test('v74: a "needs you" card turns "working" within 20 seconds of its session starting again', SLOW, async ($, on) => {
+  const ASKED = "[user] go\n[assistant] ## What's left\n**For you:** Sign in to Supabase in the Browser pane.\n\n⏳ Not yet: waiting on you"
+  const app = fakeApp([{ id: 'q', title: 'Page editor remove button', events: ASKED, isRunning: false, state: 'idle' }])
+  const w = world(on, { app, store: { 'latest-code': CODE } })
+  await start($)
+  const bucket = () => ((w.store.get('shared-snapshot') as any)?.rows ?? []).find((r: any) => r.id === 'q')?.bucket
+  for (let i = 0; i < 80 && bucket() !== 'needs'; i++) await pause()
+  expect(bucket()).toBe('needs')
+  const s = app.find('q')!
+  s.isRunning = true
+  s.state = 'working'
+  await w.clock.advance(20_000)
+  for (let i = 0; i < 80 && bucket() !== 'working'; i++) await pause()
+  expect(bucket()).toBe('working')
+})
