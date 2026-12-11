@@ -1,6 +1,6 @@
 {
   "name": "gearshift",
-  "version": "0.5.0",
+  "version": "0.5.2",
   "description": "Gearshift, by Exapt (unofficial mod for Claude Code): see if finishing faster is worth the cost with Hurry, and every session at a glance as needs you, working or done.",
   "author": {
     "name": "Exapt",
@@ -22,7 +22,7 @@
     "freshOnSwitch": {
       "type": "boolean",
       "title": "Start fresh when switching models",
-      "description": "Before a model or fast mode switch on a long thread, it writes a short brief and clears itself, so Claude does not re-read all of it at full price.",
+      "description": "Before a model or fast mode switch on a long thread, the thread is shrunk to a summary of what still matters, so Claude does not re-read all of it at full price.",
       "default": false
     },
     "autoResume": {

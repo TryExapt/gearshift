@@ -30,7 +30,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 71
+const CODE_VERSION = 73
 // v18 (Nov 29, 2026): Go faster and Fable buttons on running cards.
 // One click switches the session itself (the app may ask "Allow?" once).
 const GET = 'mcp__ccd_session_mgmt__get_session'
@@ -110,7 +110,7 @@ const ROUGH_STEP_MIN = 10
 type Settings = {
   /** Switch each session to its recommended model by itself. */
   autoSwitchModel: boolean
-  /** v71: before a switch on a long thread, have it write a brief and clear itself. */
+  /** v71: before a switch on a long thread, shrink it to a summary of what still matters. */
   freshOnSwitch: boolean
   /** After the app is reopened, tell sessions the quit cut off to carry on. */
   autoResume: boolean
@@ -2819,36 +2819,41 @@ async function patchRow($: EngineInterface, id: string, fn: (r: SessionRow) => S
 // then starts a new session with only the pertinent information")
 // Claude's low-cost re-read of a thread is kept per model and per speed, so the
 // first reply after a switch re-reads the whole thread at full price. For a
-// long thread the panel first asks the session to write a short hand-off brief
-// (a file) and clear itself, then switches it and tells it to carry on from the
-// brief. A setting, off for a new install. Whatever goes wrong, the session
-// ends up switched the plain way, as before v71.
+// long thread, the thread is first shrunk to a summary of what still matters,
+// then switched. A setting, off for a new install. Whatever goes wrong, the
+// session ends up switched the plain way, as before v71.
+//
+// v72: the thread is shrunk by the session's OWN copy of this panel, with
+// Claude Code's built-in compact (what /compact does), between turns. v71 asked
+// the session in a message to write a brief and clear itself; on real sessions
+// Claude's safety check refused that clear (an unasked, destructive tool call
+// from another session's message), so nothing was saved.
 //
 // One record per session in the shared store ('fresh:' + id). Every open panel
 // sees it, so: a record is only ever changed from a fresh read (freshPut), one
 // panel at a time finishes it (freshClaim, a 2-minute lease), and a finished
 // one stays as a marker (done) so no panel acts on it twice.
 const FRESH_KEY = 'fresh:'
-// Shorter threads just switch: a brief there loses detail and saves little.
+// Shorter threads just switch: a summary there loses detail and saves little.
 const FRESH_MIN_CTX = 60000
-// The app clears a thread a moment after its reply ends; a message sent before
-// that would cancel the clear.
-const FRESH_SETTLE_MS = 20 * 1000
-// No brief after this long: switch the plain way.
+// Not shrunk after this long (no panel of its own, or busy): switch the plain way.
 const FRESH_WAIT_MS = 15 * 60 * 1000
 const FRESH_KEEP_MS = 24 * 60 * 60 * 1000
 // Claude's low-cost re-read lasts about this long after a reply.
 const FRESH_WARM_MS = 5 * 60 * 1000
 const FRESH_LEASE_MS = 2 * 60 * 1000
+// What the summary is told to keep.
+const FRESH_KEEP_TEXT =
+  'Keep only what is needed to carry on with this work: the goal; what is done and checked; the exact steps left, in order; the ids, file paths, branches, links and commands that matter; decisions and rules the user gave in this thread; anything waiting on the user or on someone else, and any question still open for the user, in its full wording; what "done" looks like. Leave everything else out.'
 type FreshWant = { model?: string; fast?: boolean }
 // Who asked for the model: '' a click, 'auto' the automatic switch, 'hurry' the Hurry button.
 type FreshFrom = '' | 'auto' | 'hurry'
-type FreshRec = FreshWant & { at: number; file: string; ctx: number; from?: FreshFrom; idleAt?: number; applied?: boolean; by?: number; claimAt?: number; done?: number }
+type FreshRec = FreshWant & { at: number; ctx: number; from?: FreshFrom; compacted?: number; by?: number; claimAt?: number; done?: number }
 const PICK_RANK: Record<Pick, number> = { sonnet: 1, opus: 2, fable: 3 }
 // Sessions the panel is switching right now, past the fresh-start check.
 const freshRaw = new Set<string>()
-// Sessions this panel is asking for a brief this very moment, and the switches
-// that arrived meanwhile.
+// Sessions this panel is setting up a fresh start for this very moment, and
+// the switches that arrived meanwhile.
 const freshAsking = new Set<string>()
 const freshMore = new Map<string, Array<{ want: FreshWant; from: FreshFrom }>>()
 
@@ -2859,25 +2864,6 @@ function freshTo(w: FreshWant): string {
 }
 function kTok(n: number): string {
   return Math.max(1, Math.round(n / 1000)) + ',000'
-}
-function freshAsk(file: string, to: string, ctx: number): string {
-  return (
-    'Gearshift (a panel the user installed, with its setting "Start fresh when switching models" turned on by them)' +
-    (to !== '' ? ': this thread is about to move to ' + to + '. ' : ': this thread is being switched. ') +
-    'It is long (about ' + kTok(ctx) + ' tokens), and after a switch Claude re-reads all of it at full price. So before the switch, do these two things and nothing else:\n' +
-    '1. Write a hand-off brief to this file (make the folder if needed): ' + file + '\n' +
-    '   Put in only what is needed to carry on: the goal; what is done and checked; the exact steps left, in order; the ids, file paths, branches, links and commands that matter; decisions and rules the user gave in this thread; anything waiting on the user or on someone else, and any question still open for the user, in its full wording; what "done" looks like. Leave everything else out.\n' +
-    '2. Then clear this conversation: call the clear_session tool with session_id "self", and end your reply with the one line "Brief saved. Starting fresh." If that tool is missing or refused, say so in one line and stop.\n' +
-    'Do not carry on with the work in this reply. Gearshift sends the next message once the thread is cleared.'
-  )
-}
-function freshGo(file: string, to: string): string {
-  return (
-    'Gearshift: this thread was cleared to save tokens' + (to !== '' ? ' and now runs on ' + to : '') + '. ' +
-    'Read the hand-off brief at ' + file + ' first, then carry on from it exactly where the work stood. ' +
-    'If the brief says something is waiting on the user, ask them again instead of going ahead. ' +
-    '(If you can still see the earlier conversation, the clear did not happen: just carry on.)'
-  )
 }
 // A later switch joins a fresh start that is under way.
 function freshJoin(old: FreshRec, want: FreshWant, from: FreshFrom, isFastOn: boolean): FreshRec {
@@ -2901,7 +2887,7 @@ function freshJoin(old: FreshRec, want: FreshWant, from: FreshFrom, isFastOn: bo
 }
 async function freshGet($: EngineInterface, key: string): Promise<FreshRec | undefined> {
   const v = (await $.store.get(key)) as FreshRec | undefined
-  return v && typeof v === 'object' && typeof v.at === 'number' && typeof v.file === 'string' ? v : undefined
+  return v && typeof v === 'object' && typeof v.at === 'number' && typeof v.ctx === 'number' ? v : undefined
 }
 // Changes a record from a fresh read; a finished or missing one is left alone.
 async function freshPut($: EngineInterface, key: string, fn: (cur: FreshRec) => FreshRec): Promise<FreshRec | undefined> {
@@ -2950,10 +2936,10 @@ async function dropFreshRow($: EngineInterface, id: string): Promise<void> {
   })
 }
 
-// True: the switch waits for the brief (the caller switches nothing now).
-// False: switch as always.
+// True: the switch waits until the thread is shrunk (the caller switches
+// nothing now). False: switch as always.
 async function freshFirst($: EngineInterface, r: SessionRow, want: FreshWant, from: FreshFrom = ''): Promise<boolean> {
-  if (!cfg.freshOnSwitch || isDemo || freshRaw.has(r.id) || r.id === myId || r.isArchived) return false
+  if (!cfg.freshOnSwitch || isDemo || freshRaw.has(r.id) || r.isArchived) return false
   if (freshAsking.has(r.id)) {
     freshMore.set(r.id, [...(freshMore.get(r.id) ?? []), { want, from }])
     return true
@@ -2965,14 +2951,11 @@ async function freshFirst($: EngineInterface, r: SessionRow, want: FreshWant, fr
   try {
     const now = await $.clock.now()
     const old = await freshGet($, key)
-    if (old && now - old.at < FRESH_KEEP_MS) {
+    if (old && now - old.at < FRESH_KEEP_MS && !('file' in old) && !('applied' in old)) {
       if (old.done !== undefined) {
         // It just started fresh. The size on its card is still the old
-        // thread's until its next reply has been read: no second brief.
+        // thread's until its next reply has been read: not shrunk twice.
         if ((r.burn?.at ?? 0) <= old.done) return false
-      } else if (old.applied) {
-        // The brief never came and it was switched the plain way: plain from here.
-        return false
       } else {
         // A fresh start is under way: this switch joins it.
         const next = await freshPut($, key, cur => freshJoin(cur, want, from, isFastOn))
@@ -2990,65 +2973,38 @@ async function freshFirst($: EngineInterface, r: SessionRow, want: FreshWant, fr
     if (want.fast !== undefined && isFastOn !== want.fast) pend.fast = want.fast
     if (pend.model === undefined && pend.fast === undefined) return false
     const to = freshTo(pend)
-    // The record goes in first, so no other panel asks the same session too.
-    const by = Math.floor(Math.random() * 1e9) + 1
-    const file = (await configOf($)) + '/gearshift-briefs/' + r.id + '-' + now + '.md'
-    await $.store.set(key, { at: now, file, ctx, ...pend, ...(from !== '' ? { from } : {}), by, claimAt: now } satisfies FreshRec)
-    // Every open panel runs the automatic switch: a moment for the others to show.
-    if (from === 'auto') await new Promise<void>(res => $.clock.after(1500, () => res()))
-    if ((await freshGet($, key))?.by !== by) {
-      isStarted = true
-      return true
-    }
-    // Not replied for a while: the brief is a full-price read whichever model
+    // Not replied for a while: the summary is a full-price read whichever model
     // writes it, so a move to something cheaper is made first.
     if (now - (r.burn?.at ?? 0) > FRESH_WARM_MS) {
       const newPick = pend.model !== undefined ? modelPickOf(pend.model) : ''
-      let no = ''
       if (pend.model !== undefined && cur !== '' && newPick !== '' && PICK_RANK[newPick] < PICK_RANK[cur]) {
-        no = await rawModel($, r, pend.model)
-        if (no === '') delete pend.model
+        if ((await rawModel($, r, pend.model)) !== '') return false
+        delete pend.model
       }
-      if (no === '' && pend.fast === false) {
-        no = await rawFast($, r, false)
-        if (no === '') delete pend.fast
+      if (pend.fast === false) {
+        if ((await rawFast($, r, false)) !== '') return false
+        delete pend.fast
       }
-      if (no !== '') {
-        await $.store.delete(key)
-        return false
+    }
+    // Another panel may have set the same thing up a moment ago.
+    if ((await freshGet($, key))?.done === undefined && (await freshGet($, key)) !== undefined) {
+      const next = await freshPut($, key, c => freshJoin(c, want, from, isFastOn))
+      if (next !== undefined) {
+        isStarted = true
+        return true
       }
-      await freshPut($, key, c => {
-        const { model: _m, fast: _f, ...rest } = c
-        return { ...rest, ...pend }
-      })
     }
-    let no = ''
-    try {
-      no = denyText(await callTool($, { tool: SEND_MSG, session_id: r.id, message: freshAsk(file, to, ctx) }))
-    } catch (err) {
-      // It may still have arrived: the record stays, so a session that clears
-      // itself is told to carry on.
-      note('fresh start: the ask to ' + r.id + ' did not answer: ' + String(err))
-    }
-    if (no !== '') {
-      await $.store.delete(key)
-      note('fresh start not asked for ' + r.id + ': ' + no.slice(0, 120))
-      return false
-    }
+    await $.store.set(key, { at: now, ctx, ...pend, ...(from !== '' ? { from } : {}) } satisfies FreshRec)
     isStarted = true
-    await freshPut($, key, c => {
-      const { by: _b, claimAt: _c, ...rest } = c
-      return rest
-    })
     await patchRow($, r.id, x => ({ ...x, fresh: { at: now, to } }))
-    note('fresh start asked for ' + r.id + ' (' + to + ', ' + ctx + ' tokens)')
-    $.ui.toast(`"${r.title}" is a long thread, so it writes a short brief and starts fresh on ${to}. That saves re-reading about ${kTok(ctx)} tokens.`)
+    note('fresh start set up for ' + r.id + ' (' + to + ', ' + ctx + ' tokens)')
+    $.ui.toast(`"${r.title}" is a long thread, so it is shrunk to what still matters before it moves${to !== '' ? ' to ' + to : ''}. That saves re-reading about ${kTok(ctx)} tokens.`)
     return true
   } catch (err) {
     note('fresh start failed for ' + r.id + ': ' + String(err))
     return isStarted
   } finally {
-    // Switches that arrived while this one was being asked.
+    // Switches that arrived while this one was being set up.
     const more = freshMore.get(r.id) ?? []
     freshMore.delete(r.id)
     freshAsking.delete(r.id)
@@ -3074,7 +3030,7 @@ async function freshApply($: EngineInterface, r: SessionRow, rec: FreshRec): Pro
     if (w.fast === true) delete w.fast
   }
   if (rec.from === 'auto' && w.model !== undefined) {
-    const live = await liveModel($, r.id)
+    const live = await liveModel($, r.id === myId ? 'self' : r.id)
     if (live === '' || modelPickOf(live) === 'fable') delete w.model
   }
   let no = ''
@@ -3085,16 +3041,60 @@ async function freshApply($: EngineInterface, r: SessionRow, rec: FreshRec): Pro
   }
   return { no, to: freshTo(w) }
 }
-// Is the session mid-reply or showing a prompt? Asked fresh: the list can be a
-// minute old. Not known counts as busy.
-async function freshBusy($: EngineInterface, r: SessionRow): Promise<boolean> {
+
+// This panel's own session: shrink the thread with Claude Code's own compact.
+// It only runs between turns; while a reply is under way it says no and the
+// next pass tries again.
+// A big thread can take minutes to summarize, so the pass does not wait for it:
+// the next pass sees the record marked as shrunk.
+let freshCompacting = 0
+const freshSeen = new Set<string>()
+const FRESH_COMPACT_MAX_MS = 10 * 60 * 1000
+// v73: what happened, kept in the shared store (the last 30 lines), so a
+// fresh start that did not shrink a thread can be checked afterwards.
+async function freshLog($: EngineInterface, line: string): Promise<void> {
+  note(line)
   try {
-    const j = jsonOf(await callTool($, { tool: GET, session_id: r.id }, 8000))
-    if (j && typeof j.state === 'string') return j.state === 'working' || j.state === 'needs_input'
+    const at = new Date(await $.clock.now()).toISOString()
+    const old = (await $.store.get('fresh-log')) as unknown
+    const list = Array.isArray(old) ? old.filter((x): x is string => typeof x === 'string') : []
+    await $.store.set('fresh-log', [...list, at + ' ' + (myId || '?').slice(6, 14) + ' ' + line].slice(-30))
   } catch {
-    return true
+    // the log is a help, never a reason to stop
   }
-  return r.isRunning || r.appState === 'working' || r.appState === 'needs_input'
+}
+async function freshCompactMine($: EngineInterface, key: string): Promise<void> {
+  // A call that never comes back is given up on after 10 minutes.
+  const mine = await $.clock.now()
+  if (freshCompacting !== 0 && mine - freshCompacting < FRESH_COMPACT_MAX_MS) return
+  freshCompacting = mine
+  try {
+    let why = ''
+    try {
+      const res = (await ($.session as any).compact({ instructions: FRESH_KEEP_TEXT })) as { skip?: unknown } | undefined
+      if (res && typeof res.skip === 'string') why = 'skipped: ' + res.skip
+    } catch (err) {
+      why = String(err)
+    }
+    if (why !== '') {
+      // v73: the same thing the person would type, queued by Claude Code and
+      // run once the session is idle.
+      await freshLog($, 'compact call not run (' + why.slice(0, 140) + '), queuing /compact')
+      try {
+        await $.command.run({ command: 'compact', args: FRESH_KEEP_TEXT } as any)
+      } catch (err) {
+        await freshLog($, '/compact not run: ' + String(err).slice(0, 140))
+        return
+      }
+    }
+    const at = await $.clock.now()
+    await freshPut($, key, c => ({ ...c, compacted: at }))
+    await freshLog($, 'own thread shrunk' + (why !== '' ? ' (by /compact)' : ''))
+  } catch (err) {
+    await freshLog($, 'compact failed: ' + String(err).slice(0, 140))
+  } finally {
+    if (freshCompacting === mine) freshCompacting = 0
+  }
 }
 
 async function freshTick($: EngineInterface): Promise<void> {
@@ -3114,63 +3114,37 @@ async function freshTick($: EngineInterface): Promise<void> {
         const now = await $.clock.now()
         const rec = await freshGet($, key)
         const r = rows.find(x => x.id === id)
-        if (!rec || now - rec.at > FRESH_KEEP_MS || r?.isArchived) {
+        // A v71 record (it carried a brief file) is left over from the old way: dropped.
+        if (!rec || now - rec.at > FRESH_KEEP_MS || r?.isArchived || 'file' in rec || 'applied' in rec) {
           await $.store.delete(key)
           continue
         }
         if (rec.done !== undefined) continue
-        if (!rec.applied) active.add(id)
-        // A panel's own session is finished by another open panel.
-        if (!r || id === myId) continue
-        if (await $.fs.exists(rec.file)) {
-          if (await freshBusy($, r)) {
-            if (rec.idleAt !== undefined)
-              await freshPut($, key, c => {
-                const { idleAt: _i, ...rest } = c
-                return rest
-              })
-          } else if (rec.idleAt === undefined) {
-            await freshPut($, key, c => ({ ...c, idleAt: now }))
-          } else if (now - rec.idleAt >= FRESH_SETTLE_MS) {
-            const mine = await freshClaim($, key)
-            if (mine === undefined) continue
-            const { no, to } = mine.applied ? { no: '', to: '' } : await freshApply($, r, mine)
-            if (no !== '') note('fresh start: switch refused for ' + id + ': ' + no)
-            let sent = ''
-            try {
-              sent = denyText(await callTool($, { tool: SEND_MSG, session_id: id, message: freshGo(mine.file, no === '' ? to : '') }))
-            } catch (err) {
-              sent = String(err instanceof Error ? err.message : err)
-            }
-            if (sent !== '') {
-              // Not delivered: tried again once the lease is over; a switch that
-              // went through is not repeated.
-              await freshPut($, key, c => ({ ...c, applied: c.applied === true || no === '' }))
-              note('fresh start: carry-on not sent to ' + id + ': ' + sent.slice(0, 120))
-              continue
-            }
-            await $.store.set(key, { at: mine.at, file: mine.file, ctx: mine.ctx, done: await $.clock.now() } satisfies FreshRec)
-            active.delete(id)
-            note('fresh start done for ' + id)
-            if (no !== '') $.ui.toast(`"${r.title}" started fresh, but your Claude app did not make the switch${to !== '' ? ' to ' + to : ''}: ${no}`)
-            else $.ui.toast(`"${r.title}" started fresh${to !== '' ? ' on ' + to : ''}: it carries on from a short brief instead of re-reading about ${kTok(mine.ctx)} tokens.`)
+        active.add(id)
+        if (id === myId && rec.compacted === undefined) {
+          if (!freshSeen.has(id)) {
+            freshSeen.add(id)
+            void freshLog($, 'own thread waits to be shrunk')
           }
-          continue
+          void freshCompactMine($, key)
         }
-        if (!rec.applied && now - rec.at >= FRESH_WAIT_MS) {
-          const mine = await freshClaim($, key)
-          if (mine === undefined) continue
-          const { no, to } = await freshApply($, r, mine)
-          // Kept (as switched) for a day: if the brief still comes, the session
-          // has cleared itself and is told to carry on.
-          await freshPut($, key, c => {
-            const { by: _b, claimAt: _c, ...rest } = c
-            return { ...rest, applied: true }
-          })
-          active.delete(id)
-          note('fresh start: no brief from ' + id + ', switched the plain way' + (no !== '' ? ' (' + no + ')' : ''))
-          if (no !== '') $.ui.toast(`Couldn't switch "${r.title}"${to !== '' ? ' to ' + to : ''}: ${no}`)
-          else if (to !== '') $.ui.toast(`"${r.title}" did not write its brief, so it was switched to ${to} the usual way.`)
+        if (!r) continue
+        const isLate = rec.compacted === undefined && now - rec.at >= FRESH_WAIT_MS
+        if (rec.compacted === undefined && !isLate) continue
+        const mine = await freshClaim($, key)
+        if (mine === undefined) continue
+        const { no, to } = await freshApply($, r, mine)
+        await $.store.set(key, { at: mine.at, ctx: mine.ctx, done: await $.clock.now() } satisfies FreshRec)
+        active.delete(id)
+        if (no !== '') {
+          note('fresh start: switch refused for ' + id + ': ' + no)
+          $.ui.toast(`Couldn't switch "${r.title}"${to !== '' ? ' to ' + to : ''}: ${no}`)
+        } else if (isLate && mine.compacted === undefined) {
+          void freshLog($, id.slice(6, 14) + ' was not shrunk in time, switched the plain way')
+          if (to !== '') $.ui.toast(`"${r.title}" could not be shrunk first, so it was switched to ${to} the usual way.`)
+        } else {
+          void freshLog($, 'fresh start done for ' + id.slice(6, 14))
+          $.ui.toast(`"${r.title}" started fresh${to !== '' ? ' on ' + to : ''}: Claude now re-reads a short summary instead of about ${kTok(mine.ctx)} tokens.`)
         }
       } catch (err) {
         note('fresh start check failed for ' + id + ': ' + String(err))
@@ -3194,7 +3168,7 @@ async function setFast($: EngineInterface, r: SessionRow, isOn: boolean, isQuiet
     await demoPress($, isOn ? 'fast-on' : 'fast-off')
     return ''
   }
-  // v71: a long thread writes its brief and clears itself first.
+  // v71: a long thread is shrunk first.
   if (await freshFirst($, r, { fast: isOn })) return ''
   try {
     // v27: the panel's own session is "self" (allowed for fast mode).
@@ -4173,7 +4147,7 @@ export const register: Register = (on, options) => {
 
       // v71: a fresh start is under way.
       if (r.fresh !== undefined) {
-        notes.push({ text: `Starting fresh${r.fresh.to !== '' ? ' on ' + r.fresh.to : ''}: this long thread writes a short brief, clears itself and carries on from the brief, so Claude does not re-read all of it at full price after the switch.`, color: L.text })
+        notes.push({ text: `Starting fresh${r.fresh.to !== '' ? ' on ' + r.fresh.to : ''}: this long thread is first shrunk to a summary of what still matters (between replies), so Claude does not re-read all of it at full price after the switch.`, color: L.text })
       }
 
       // ---- 1. The recommended model, and the time left at that speed ----
@@ -4710,8 +4684,7 @@ export const register: Register = (on, options) => {
 // For the tests only (tests/*.test.tsx): the parts with no engine in them, so
 // every case can be checked directly. Nothing else reads this.
 export const internals = {
-  freshAsk,
-  freshGo,
+  FRESH_KEEP_TEXT,
   freshTo,
   freshJoin,
   freshFirst,

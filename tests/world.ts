@@ -3,7 +3,7 @@
 // small stand-in for the Claude app (its session list and its speed switches).
 import { mock } from 'claude-code/testing'
 
-export const CODE = 71
+export const CODE = 73
 // Settings with every automatic action on: how the panel worked up to v57, and
 // how its owner's own copy is set. A new install starts from DEFAULTS instead.
 export const ALL_ON = { autoSwitchModel: true, autoResume: true, askStepMinutes: true, askStatusLine: false, scheduledTitles: 'Daily digest|Reply check', aiReads: true }
@@ -204,7 +204,7 @@ export function world(on: any, opts: { store?: Record<string, unknown>; app?: { 
     store.delete(e.key)
     return { value: undefined } as any
   })
-  const flags = { failStore: false }
+  const flags = { failStore: false, turnRunning: false }
   on('store.keys', () => {
     if (flags.failStore) throw new Error('store unreadable')
     return { value: [...store.keys()] } as any
@@ -215,6 +215,13 @@ export function world(on: any, opts: { store?: Record<string, unknown>; app?: { 
     return { value: opts.model ? await opts.model(e) : { isAnswered: false, text: '' } } as any
   })
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  // Claude Code's own compact: refused while a reply is under way.
+  const compacts: any[] = []
+  on('session.compact', (_: unknown, e: any) => {
+    if (flags.turnRunning) return { skip: 'a turn is running' } as any
+    compacts.push(e)
+    return { messages: [] } as any
+  })
   // Files: every path the test names exists; folders are listed from them.
   const norm = (p: string) => String(p).replace(/\\/g, '/')
   const hit = (p: string) => Object.keys(files).find(k => norm(p).endsWith(k))
@@ -260,7 +267,7 @@ export function world(on: any, opts: { store?: Record<string, unknown>; app?: { 
   })
   const sets = (kind: 'model' | 'fast', id?: string) =>
     calls.filter(c => (kind === 'model' ? /set_session_model$/ : /set_session_fast_mode$/).test(c.tool) && (id === undefined || c.session_id === id))
-  return { store, calls, toasts, clock, sets, files, flags, modelCalls }
+  return { store, calls, toasts, clock, sets, files, flags, modelCalls, compacts }
 }
 
 // Waits until the drawing shows (or stops showing) something.
