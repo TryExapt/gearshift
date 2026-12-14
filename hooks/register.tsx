@@ -23,6 +23,7 @@ const REFRESH_MS = 60 * 1000
 // list every SYNC_MS; only a panel whose shared list is older than
 // REFRESH_MS checks the sessions itself (or anyone who presses Refresh).
 const SYNC_MS = 20 * 1000
+const QUICK_MS = 5 * 1000
 const SHARED_KEY = 'shared-snapshot'
 // v33 (Dec 3, 2026): the Ideas folder. Sessions the user sets aside for
 // later: not archived, but out of the work list and the count tiles until they
@@ -30,7 +31,10 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 76
+const CODE_VERSION = 78
+// v77 (Dec 11, 2026: "it says needs an answer, but there is nothing to answer"):
+// the app-state check runs every 5 seconds (it reads only the app list), so a
+// card leaves "needs you" within seconds of the user answering it, not up to 20.
 // v74 (Dec 10, 2026: "It's saying that it needs an answer, but when I click on
 // it, it's working"): a quick check every 20 seconds reads only the app's
 // session list, so a card whose session started working again (a /compact, a
@@ -942,12 +946,24 @@ function pill(r: SessionRow): { text: string; color: string } {
   return { text: r.isRunning ? 'Claude is working' : 'Working in the background', color: C.working }
 }
 
+// v78 (Dec 14, 2026: "It says answer, but then it says not waiting on you"):
+// a recap that ends "⏳ Not yet: Claude still has the five approved items to
+// do" in a session that has stopped. Nothing happens there until the user
+// says go, so it is "needs you", but the card must say that, in Claude's own
+// words, not the vague "It stopped before finishing".
+const OWES_RE = /not yet:\s*claude\s+(?:is\s+)?(.+?)[.\s]*$/i
+function claudeOwes(status: string): string {
+  return (status.match(OWES_RE)?.[1] ?? '').trim()
+}
+
 function detail(r: SessionRow): string {
   if (r.bucket === 'needs') {
     if (!isNothing(r.forYou)) return r.forYou
     if (/waiting on you|waiting for you/i.test(r.status)) return 'Claude asked you something in it. Open it to answer.'
     if (isStaleWorking(r, r.status)) return /still working/i.test(r.status) ? 'It said it was still working but has gone quiet. Open it to check.' : `It was waiting on ${waitingOnOther(r)} and has gone quiet. Open it to check.`
     if (!r.hasRecap) return "It hasn't said where it stands. Open it to check."
+    const owes = claudeOwes(r.status)
+    if (owes !== '') return `Claude stopped, but says it ${owes}. Open it and type "keep going".`
     return 'It stopped before finishing. Open it to check.'
   }
   if (r.bucket === 'done') return 'Nothing left. OK to archive.'
@@ -3829,6 +3845,7 @@ function setUp($: EngineInterface, why: string): void {
   void syncFromShared($).then(() => refresh($, false))
   $.clock.every(REFRESH_MS, () => void refresh($, false))
   $.clock.every(SYNC_MS, () => void syncFromShared($).then(() => quickStateCheck($)))
+  $.clock.every(QUICK_MS, () => void quickStateCheck($))
   $.clock.every(PROGRESS_MS, () => void progressTick($))
   $.clock.every(SYNC_MS, () => void freshTick($))
 }
@@ -4830,6 +4847,8 @@ export const internals = {
   DEFAULTS,
   STATUS_TEXT,
   bucketOf,
+  detail,
+  claudeOwes,
   selfIsRunning,
   applyAi,
   parseRecap,

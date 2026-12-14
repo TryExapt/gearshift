@@ -427,3 +427,26 @@ test('time left: steps checked off together share the time, and one short step d
   ])!
   expect(I.minutesLeft(r, t1)!).toBeLessThan(160)
 })
+
+// v78 (Dec 14, 2026): a real recap from one session. It stopped with
+// approved work not started; the card said "Answer it" with "It stopped before
+// finishing", which read as a contradiction with "Not yet: Claude still has…".
+test('v78: a stopped session whose last line says Claude still has work says so, and how to restart it', async () => {
+  const recap = "[user] Yes, merge 301\n[assistant] Pull request 301 is merged.\n\n## What we did\n- Merged the record to main.\n\n## What's left\n**For you:** Nothing right now.\n**For me (Claude):** These five are approved but not started:\n1. Compare the website.\n\n⏳ Not yet: Claude still has the five approved items to do"
+  const r = I.parseRecap(recap)
+  expect(r).toMatchObject({ forYou: 'Nothing right now.', status: '⏳ Not yet: Claude still has the five approved items to do' })
+  const idle = s({ appState: 'idle' })
+  expect(I.bucketOf(idle, r.forYou, r.status, true)).toBe('needs')
+  const card = row('x', { isRunning: false, bucket: 'needs', forYou: r.forYou, status: r.status, hasRecap: true, progress: undefined })
+  expect(I.detail(card)).toBe('Claude stopped, but says it still has the five approved items to do. Open it and type "keep going".')
+  // While it is really running, it is working, whatever the old line says.
+  expect(I.bucketOf(s({ isRunning: true, appState: 'working' }), r.forYou, r.status, true)).toBe('working')
+  // Other wordings, and the ones that must stay as they were.
+  expect(I.claudeOwes('⏳ Not yet: Claude is still working on pull request 192.')).toBe('still working on pull request 192')
+  expect(I.claudeOwes('⏳ Not yet: waiting on Google')).toBe('')
+  expect(I.claudeOwes('⏳ Not yet: waiting on you')).toBe('')
+  const stale = row('y', { isRunning: false, bucket: 'needs', forYou: '', status: '⏳ Not yet: Claude is still working on the tests', hasRecap: true, progress: undefined, lastActivityAt: longAgo() })
+  expect(I.detail(stale)).toBe('It said it was still working but has gone quiet. Open it to check.')
+  const plain = row('z', { isRunning: false, bucket: 'needs', forYou: '', status: '', hasRecap: true, progress: undefined })
+  expect(I.detail(plain)).toBe('It stopped before finishing. Open it to check.')
+})
