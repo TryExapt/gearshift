@@ -223,7 +223,9 @@ export function world(on: any, opts: { store?: Record<string, unknown>; app?: { 
     return { messages: [] } as any
   })
   // Files: every path the test names exists; folders are listed from them.
-  const norm = (p: string) => String(p).replace(/\\/g, '/')
+  // Test files are named the Windows way (/AppData/Local/...); on Mac and Linux the
+  // panel looks under its own app-data folder, so those are read as the same place.
+  const norm = (p: string) => String(p).replace(/\\/g, '/').replace(/\/Library\/Application Support\/|\/\.config\//, '/AppData/Local/')
   const hit = (p: string) => Object.keys(files).find(k => norm(p).endsWith(k))
   on('fs.list', (_: unknown, e: any) => {
     const dir = norm(e.path ?? e.dir ?? '')
