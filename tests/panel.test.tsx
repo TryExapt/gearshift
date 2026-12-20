@@ -36,6 +36,10 @@ test('counts, progress bars, one clear button per card, count boxes filter', SLO
     expect((await ui.find({ type: 'Text', text: /^Answer it/ }))?.text).toBe('Answer it →')
     expect((await ui.find({ type: 'Text', text: /^What to do:/ }))?.text).toBe('What to do: OK to email Sam her invite.')
     expect(await ui.find({ key: 'go-b' })).toBeDefined()
+    // v81: the count says which session is asking, right under the tiles.
+    expect(await ui.find({ key: 'who-b' })).toBeDefined()
+    expect(await ui.find({ key: 'who-go-b' })).toBeDefined()
+    expect(await ui.find({ key: 'who-a' })).toBeUndefined()
     expect(await ui.find({ key: 'arch-c' })).toBeDefined()
     expect(await ui.find({ key: 'go-a' })).toBeUndefined()
     await ui.unmount()

@@ -353,3 +353,35 @@ test('hold: demo mode changes nothing real', { timeoutMs: 30000 }, async ($, on)
   expect([...w.store.keys()].filter(k => k.startsWith('hold:'))).toEqual([])
   await ui.unmount()
 })
+
+// v85: the way out of a wrong "needs you", right where it shows.
+test('v85: "Nothing to answer" clears the box under the count, stays away, and a new question brings it back', SLOW, async ($, on) => {
+  const asks = row('q', { isRunning: false, bucket: 'needs', forYou: 'Pick the logo.', status: '⏳ Not yet: waiting on you', hasRecap: true, progress: undefined })
+  const open = row('o', { isRunning: false, appState: 'needs_input', bucket: 'needs', forYou: 'Claude asked you something. Open it to answer.', progress: undefined })
+  const rows = [row('a', {}), asks, open]
+  const w = world(on, { store: { 'shared-snapshot': shared(rows), 'latest-code': CODE } })
+  const ui = await start($)
+  await until(ui, { key: 'who-no-q' })
+  // A question the app really has open can't be waved away by mistake.
+  expect(await ui.find({ key: 'who-o' })).toBeDefined()
+  expect(await ui.find({ key: 'who-no-o' })).toBeUndefined()
+
+  await ui.press({ key: 'who-no-q' })
+  await until(ui, { key: 'who-q' }, false)
+  expect(await ui.find({ key: 'who-q' })).toBeUndefined()
+  expect(await ui.find({ key: 'card-q' })).toBeUndefined()
+  expect(w.store.get('hold:q')).toMatchObject({ on: true })
+
+  // The same old list from another panel does not bring it back.
+  w.store.set('shared-snapshot', shared(rows, { rev: NOW + 5000 }))
+  await w.clock.advance(20000)
+  await settle()
+  expect(await ui.find({ key: 'who-q' })).toBeUndefined()
+
+  // Something new in that session does.
+  const later = { ...asks, forYou: 'Pick the color.', lastActivityAt: iso(NOW + 21000) }
+  w.store.set('shared-snapshot', shared([rows[0], later, open], { checkedAt: NOW + 22000, rev: NOW + 22000 }))
+  await w.clock.advance(20000)
+  expect(await until(ui, { key: 'who-q' })).toBeDefined()
+  await ui.unmount()
+})

@@ -34,6 +34,9 @@ test('Hurry pressed while Claude is mid-reply: stays on for the whole reply, ask
   expect((w.store.get('hurry') as any).a).toMatchObject({ model: OPUS })
   expect(w.toasts.filter(t => /Hurry is on/.test(t))).toHaveLength(1)
 
+  // v79: the card also says what the app really runs until the switch lands.
+  expect(await ui.find({ type: 'Text', text: '⏳ Running now: Sonnet' })).toBeDefined()
+
   // 14 minutes of a long reply: the app keeps reporting Sonnet, fast off.
   for (let m = 1; m <= 14; m++) {
     // Another panel shares a list made before the click, with no Hurry on it.
@@ -57,6 +60,7 @@ test('Hurry pressed while Claude is mid-reply: stays on for the whole reply, ask
   }
   expect(w.sets('model', 'a')).toHaveLength(1)
   expect(w.sets('fast', 'a')).toHaveLength(1)
+  expect(await ui.find({ type: 'Text', text: '✓ Running now: Opus + fast' })).toBeDefined()
   await ui.unmount()
 })
 

@@ -31,7 +31,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 78
+const CODE_VERSION = 87
 // v77 (Dec 11, 2026: "it says needs an answer, but there is nothing to answer"):
 // the app-state check runs every 5 seconds (it reads only the app list), so a
 // card leaves "needs you" within seconds of the user answering it, not up to 20.
@@ -488,9 +488,38 @@ function waitingOnUserNow(fullTranscript: string): boolean {
 // now. Re-uploading comes after I report back.") is still nothing for the
 // user. Before, only the bare words counted, so those cards said "need you"
 // with an Answer it button and "What to do: Nothing right now".
-const NOTHING_RE = /^[\s*_`>-]*(nothing|none)( (right now|for now|yet|at the moment|to do))?(\s*[.!;,:—–-]|\s*$)/i
+// v80 (Dec 14, 2026: "It says answer it, and there's nothing to answer"):
+// any For-you line that starts with the word Nothing or None ("Nothing from
+// this session.", "None needed from you") is nothing for the user.
+const NOTHING_RE = /^[\s*_`>-]*(nothing|none)\b/i
 function isNothing(forYou: string): boolean {
   return forYou.trim() === '' || NOTHING_RE.test(forYou)
+}
+
+// v85 (Dec 16, 2026: "unable to stop it"): a to-do that only says to answer
+// the card in ANOTHER session ("Answer the card in the [lead session](#local_…)")
+// is not this session's question. That session has its own card, which says
+// "needs you" while the question is really open; this one kept asking long
+// after it was answered there. Kept narrow: every sentence must be such a
+// pointer, with nothing else to do in it, or the card still counts.
+const SESSION_LINK_RE = /\[[^\]]*\]\([^)]*?(local_[\w-]+)[^)]*\)/g
+function pointsElsewhere(forYou: string, ownId = ''): boolean {
+  const parts = forYou
+    .split(/(?<=[.!?])\s+|\s+(?=[-*•]\s)|\s+(?=\d+[.)]\s)/)
+    .map(p => p.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+    .filter(p => /[a-z]/i.test(p))
+  if (parts.length === 0) return false
+  return parts.every(p => {
+    const ids = [...p.matchAll(SESSION_LINK_RE)].map(m => m[1] ?? '')
+    if (ids.length === 0 || ids.some(id => id === ownId)) return false
+    const words = p.replace(SESSION_LINK_RE, 'session')
+    return /^(?:please\s+)?(?:answer|reply|respond)\b/i.test(words) && !/\b(?:and|then|also)\b|[,;:]/i.test(words)
+  })
+}
+
+// Text for a card: a link shows its words, never its address.
+function plainText(s: string): string {
+  return s.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
 }
 
 // v15 (Nov 29, 2026): exactly three buckets, the same three as the
@@ -514,7 +543,7 @@ function isStaleWorking(s: { isRunning: boolean; lastActivityAt?: string }, stat
 // the app's own sidebar state wins over any guess. "needs_input" (a question
 // card or an approval is open) is needs you; "working" is working, so an old
 // "waiting on you" line or a quick AI read can never mark a running session.
-function bucketOf(s: { isRunning: boolean; isArchived: boolean; lastActivityAt?: string; appState?: string }, forYou: string, status: string, hasRecap: boolean, waitingNow = false): string {
+function bucketOf(s: { id?: string; sessionId?: string; isRunning: boolean; isArchived: boolean; lastActivityAt?: string; appState?: string }, forYou: string, status: string, hasRecap: boolean, waitingNow = false): string {
   if (s.isArchived) return 'library'
   if (s.appState === 'needs_input') return 'needs'
   // v70: the app saying 'working' is final. The text guess below is only for
@@ -523,6 +552,7 @@ function bucketOf(s: { isRunning: boolean; isArchived: boolean; lastActivityAt?:
   if (s.isRunning) return waitingNow ? 'needs' : 'working'
   const lower = status.toLowerCase()
   const isWaitingOnUser = /waiting on you\b/.test(lower) || lower.startsWith('waiting for you')
+  if (!status.startsWith('✅') && pointsElsewhere(forYou, s.id ?? s.sessionId ?? '')) return 'waiting'
   if (isWaitingOnUser) return 'needs'
   // "OK to archive" wins (Nov 29, 2026): a For-you line that only says
   // to archive it (or anything else) must not turn a finished session into
@@ -536,6 +566,38 @@ function bucketOf(s: { isRunning: boolean; isArchived: boolean; lastActivityAt?:
   if (/waiting on (?!you)\S/i.test(status)) return 'waiting'
   void hasRecap
   return 'needs'
+}
+
+// v82 (Dec 15, 2026: "It says answer needs help, and when I click on it,
+// nothing needed"): a session whose recap ends "Claude is still working on X"
+// often handed X to a side session it started and sits idle while that runs.
+// After 30 quiet minutes isStaleWorking called it "gone quiet, needs you".
+// While any side session it started is running, it is working, not needs-you.
+function childRunningIds(rows: SessionRow[]): Set<string> {
+  const out = new Set<string>()
+  for (const c of rows) {
+    if (c.isArchived || c.parentId === '') continue
+    if (c.isRunning || c.appState === 'working' || c.appState === 'needs_input') out.add(c.parentId)
+  }
+  return out
+}
+function liftWaitingParents(rows: SessionRow[]): SessionRow[] {
+  const busy = childRunningIds(rows)
+  return rows.map(r => {
+    const { childWorking: _old, ...rest } = r
+    // v84 (Dec 16, 2026: "I'm unable to archive this"): a session whose recap
+    // says OK to archive but whose side session is still running is not ready:
+    // the app refuses to archive it (they share a folder). Show it as working.
+    // A row lifted earlier is checked again from its own recap, so it goes back
+    // to "Ready to archive" once the side session stops.
+    const own = _old === true ? bucketOf(r, r.forYou, r.status, r.hasRecap) : r.bucket
+    if (!r.isArchived && own === 'done') return busy.has(r.id) ? { ...rest, bucket: 'working', childWorking: true } : { ...rest, bucket: 'done' }
+    const isStillWorking = !r.isArchived && !r.isRunning && r.appState !== 'needs_input' && r.appState !== 'working' && typeof r.status === 'string' && /still working/i.test(r.status) && isNothing(String(r.forYou ?? ''))
+    if (!isStillWorking) return _old === undefined ? r : rest
+    if (busy.has(r.id)) return { ...rest, bucket: 'working', childWorking: true }
+    // The side session stopped: back to the normal rule (stale = needs you).
+    return { ...rest, bucket: bucketOf(r, r.forYou, r.status, r.hasRecap) }
+  })
 }
 
 const ORDER: Record<string, number> = { needs: 0, working: 1, waiting: 2, done: 3 }
@@ -780,7 +842,7 @@ function speedTalk(r: SessionRow, now: number, rec?: Pick): { time: string; offe
   const slow = rowMinutesLeft(r, now, false)
   const quick = rowMinutesLeft(r, now, true)
   const hasTime = slow !== undefined && quick !== undefined && slow > 0
-  const rough = (r.progress !== undefined && isRoughGuess(r.progress)) || (r.progress === undefined && guessLeft(r, now) !== undefined) ? ' (rough guess)' : ''
+  const rough = (r.progress !== undefined && isRoughGuess(r.progress)) || ((r.progress === undefined || planSpent(r)) && guessLeft(r, now) !== undefined) ? ' (rough guess)' : ''
   const s = hasTime ? fmtMinutes(slow) : ''
   const q = hasTime ? fmtMinutes(quick) : ''
   let saved = ''
@@ -802,7 +864,7 @@ function speedTalk(r: SessionRow, now: number, rec?: Pick): { time: string; offe
       : times <= 1
         ? `Costs about the same as ${name}`
         : `Costs about ${times}x as much as ${name}`
-  const noTime = r.progress === undefined ? 'No time estimate yet: the panel is still reading this work (about a minute).' : ''
+  const noTime = r.progress === undefined || planSpent(r) ? 'No time estimate yet: the panel is still reading this work (about a minute).' : ''
   const isOwnFast = r.hurry === undefined && r.speed?.fast === 'on'
   const time = !hasTime ? noTime : isOwnFast ? `Fast mode is on: about ${q} left${rough} (about ${s} without it).` : `Recommended speed: about ${s} left${rough}.`
   const offer = isOwnFast
@@ -883,14 +945,23 @@ function burnOf(all: Usage[]): Burn | undefined {
 
 // Minutes left for this session at its current speed (fast = Hurry or /fast).
 // v55: a rough guess from the quick AI read, counted down since it was made.
+// v86 (Dec 17, 2026: every working card showed "All 4 steps done" and no time):
+// a session whose step list is all checked off but whose bucket is still
+// "working" (it handed the rest to a side session or a background job) has
+// 0 minutes left by its list. That is a spent list, not an estimate: use the
+// quick AI read instead, like a session with no list.
+function planSpent(r: { progress?: Progress; bucket: string }): boolean {
+  return r.progress !== undefined && r.bucket === 'working' && r.progress.steps.length > 0 && r.progress.steps.every(s => s.status === 'done')
+}
+
 function guessLeft(r: SessionRow, now: number): number | undefined {
   const g = r.guess
-  if (r.progress || !g || !r.isRunning || !(g.minutes > 0)) return undefined
+  if ((r.progress && !planSpent(r)) || !g || !(r.isRunning || planSpent(r)) || !(g.minutes > 0)) return undefined
   return Math.max(2, g.minutes - Math.max(0, now - g.at) / 60000)
 }
 
 function rowMinutesLeft(r: SessionRow, now: number, asFast = isFastRow(r)): number | undefined {
-  const base = r.progress ? minutesLeft(r.progress, now) : guessLeft(r, now)
+  const base = r.progress && !planSpent(r) ? minutesLeft(r.progress, now) : guessLeft(r, now) ?? (r.progress ? minutesLeft(r.progress, now) : undefined)
   if (base === undefined) return undefined
   if (base === undefined || base === 0 || !asFast) return base
   return Math.max(1, base * FAST_FACTOR)
@@ -934,8 +1005,9 @@ function leftText(p: Progress, now: number): string {
 }
 
 function waitingOnOther(r: SessionRow): string {
+  if (r.bucket === 'waiting' && pointsElsewhere(r.forYou, r.id)) return 'another session'
   const m = r.status.match(/waiting on (?!you)(.+)$/i)
-  return m ? (m[1] ?? '').trim() : ''
+  return m ? plainText(m[1] ?? '').trim() : ''
 }
 
 function pill(r: SessionRow): { text: string; color: string } {
@@ -958,7 +1030,7 @@ function claudeOwes(status: string): string {
 
 function detail(r: SessionRow): string {
   if (r.bucket === 'needs') {
-    if (!isNothing(r.forYou)) return r.forYou
+    if (!isNothing(r.forYou)) return plainText(r.forYou)
     if (/waiting on you|waiting for you/i.test(r.status)) return 'Claude asked you something in it. Open it to answer.'
     if (isStaleWorking(r, r.status)) return /still working/i.test(r.status) ? 'It said it was still working but has gone quiet. Open it to check.' : `It was waiting on ${waitingOnOther(r)} and has gone quiet. Open it to check.`
     if (!r.hasRecap) return "It hasn't said where it stands. Open it to check."
@@ -968,7 +1040,9 @@ function detail(r: SessionRow): string {
   }
   if (r.bucket === 'done') return 'Nothing left. OK to archive.'
   const m = r.status.match(/still working on (.+)$/i)
+  if (r.childWorking) return 'Its side session is doing this' + (m ? ': ' + (m[1] ?? '').trim() : '') + '. Nothing for you to do yet.'
   if (m) return 'Working on: ' + (m[1] ?? '').trim()
+  if (!r.isRunning && r.bucket === 'waiting' && pointsElsewhere(r.forYou, r.id)) return 'Its question is in another session. Nothing to answer here.'
   const who = waitingOnOther(r)
   if (!r.isRunning && who !== '') return `Waiting on ${who}. Nothing for you to do yet.`
   return ''
@@ -1262,7 +1336,7 @@ function ideaOf(id: string): boolean {
 // Lays Hurry and Ideas over a list of rows. No waiting inside, so it runs in
 // the same step that puts the rows on screen.
 function stamp(rows: SessionRow[]): SessionRow[] {
-  return rows.map(r => {
+  return liftWaitingParents(rows).map(r => {
     const { hurry: oldHurry, isIdea: oldIdea, isHold: _oldHold, holdAt: oldHoldAt, holdSeen: oldSeen, holdEnded: _oldEnded, holdEndedAt: _oldEndedAt, ...rest } = r
     const h = areMarksLoaded || hurryMine.has(r.id) ? hurryOf(r.id) : oldHurry
     const isIdea = areMarksLoaded || ideaMine.has(r.id) ? ideaOf(r.id) : oldIdea === true
@@ -2040,7 +2114,7 @@ const ETA_EVERY_MS = 10 * 60000
 const etaTails = new Map<string, string>()
 
 function needsEta(r: SessionRow): boolean {
-  return r.isRunning && !r.isArchived && !r.progress && r.bucket === 'working'
+  return !r.isArchived && r.bucket === 'working' && (r.isRunning ? !r.progress || planSpent(r) : planSpent(r))
 }
 
 async function etaReadOne($: EngineInterface, tail: string): Promise<{ minutes: number; steps: number } | null> {
@@ -2101,7 +2175,7 @@ async function etaReadAll($: EngineInterface, rows: SessionRow[]): Promise<void>
       if (!res) continue
       const eta: Eta = { at: now, ...res }
       await $.store.set('eta:' + r.id, eta)
-      await upd($, s => ({ ...s, rows: s.rows.map(x => (x.id === r.id && !x.progress ? { ...x, guess: eta } : x)) }))
+      await upd($, s => ({ ...s, rows: s.rows.map(x => (x.id === r.id && (!x.progress || planSpent(x)) ? { ...x, guess: eta } : x)) }))
       done++
     }
   } finally {
@@ -2342,6 +2416,7 @@ async function attachSpeed($: EngineInterface, rows: SessionRow[]): Promise<void
       const sp = got[j]
       if (sp) {
         r.speed = sp
+        r.appSpeed = { model: sp.model, fast: sp.fast }
         speedReadAt.set(r.id, { act: r.lastActivityAt, at: t })
       }
     })
@@ -2501,6 +2576,7 @@ async function keepHurry($: EngineInterface, r: SessionRow, now: number): Promis
   if ((await hurryFresh($, r.id)) === undefined) return
   const sp = await speedOf($, r.id)
   if (!sp) return
+  await patchRow($, r.id, x => ({ ...x, appSpeed: { model: sp.model, fast: sp.fast } }))
   // v66: never moved off Fable by itself. Fast mode is left too: turning it on
   // can move a session to Opus.
   if (modelPickOf(sp.model) === 'fable' && (await $.store.get(HURRY_FABLE + r.id)) !== true) return
@@ -3381,7 +3457,7 @@ async function setHurry($: EngineInterface, r: SessionRow, isOn: boolean): Promi
     if (isOn) {
       // Saved first, so no automatic switch can slip in between the clicks.
       await writeHurry($, r.id, { model: HURRY_MODEL, at: now })
-      await patchRow($, r.id, x => x)
+      await patchRow($, r.id, x => (x.appSpeed === undefined && x.speed !== undefined ? { ...x, appSpeed: { model: x.speed.model, fast: x.speed.fast } } : x))
       // v40: the app lets a chat switch its own model ("self"), so Hurry
       // switches the panel's own session too, no model menu needed.
       await $.store.set(HURRY_TRY + r.id, { at: now, sentAt: now })
@@ -3438,11 +3514,22 @@ export async function quickStateCheck($: EngineInterface): Promise<void> {
     return
   }
   const byId = new Map(list.map(s => [String(s.sessionId), s] as [string, any]))
+  // v83 (Dec 16, 2026: "I feel like this is answered and it won't go away"):
+  // the app leaves the panel's own session out of its list, so the card for the
+  // session you are looking at never got this check. Ask for it as "self".
+  if (myId !== '' && snap.rows.some(r => r.id === myId)) {
+    try {
+      const g = jsonOf(await callTool($, { tool: GET, session_id: 'self' }, 8000)) as Record<string, unknown> | undefined
+      if (g && typeof g.state === 'string' && g.state !== '') byId.set(myId, { state: g.state, isRunning: g.state === 'working' })
+    } catch {
+      // the next check asks again
+    }
+  }
   const moves = new Map<string, { isRunning: boolean; appState: string; bucket: string }>()
   let hasStopped = false
   for (const r of snap.rows) {
     const s = byId.get(r.id)
-    if (!s || r.isArchived || r.id === myId) continue
+    if (!s || r.isArchived) continue
     const appState = typeof s.state === 'string' ? s.state : ''
     const isRunning = Boolean(s.isRunning)
     if (isRunning === r.isRunning && appState === (r.appState ?? '')) continue
@@ -3452,7 +3539,7 @@ export async function quickStateCheck($: EngineInterface): Promise<void> {
     }
     const waitingNow = recapCache.get(r.id)?.waitingNow ?? false
     const at = String(s.lastActivityAt ?? r.lastActivityAt)
-    const bucket = bucketOf({ isRunning, isArchived: false, lastActivityAt: at, appState }, r.forYou, r.status, r.hasRecap, waitingNow)
+    const bucket = bucketOf({ id: r.id, isRunning, isArchived: false, lastActivityAt: at, appState }, r.forYou, r.status, r.hasRecap, waitingNow)
     moves.set(r.id, { isRunning, appState, bucket })
   }
   if (moves.size > 0) {
@@ -3553,7 +3640,7 @@ async function refresh($: EngineInterface, isForced = true): Promise<void> {
             tail = hasRecap ? '' : sinceUser(evText).filter(p => p.startsWith('[assistant]')).join(String.fromCharCode(10)).slice(-2500)
             waitingNow = waitingOnUserNow(evText)
             did = parseDid(evText)
-            if (s.isRunning) etaTails.set(String(s.sessionId), assistantText(evText).slice(-3000))
+            if (s.isRunning || /still working/i.test(status)) etaTails.set(String(s.sessionId), assistantText(evText).slice(-3000))
             const cut = !s.isRunning && !s.isSelf ? cutOffText(evText) : ''
             if (cut !== '') {
               forYou = cut
@@ -4066,9 +4153,6 @@ export const register: Register = (on, options) => {
     const cols: number = typeof props.bodyColumns === 'number' ? props.bodyColumns : 50
     const isWide = cols >= 90
     const isWidget = props.placement === 'widget'
-    // v50: cards put their action zone beside the info on a wide enough panel;
-    // on a phone or a narrow panel it drops below, full width.
-    const isSplit = (e as any).surface !== 'mobile' && cols >= 44
 
     const { work, older, autos, archived, ideas, holds } = sortOut(snap.rows, now)
     const titleById = new Map(snap.rows.map(r => [r.id, r.title] as [string, string]))
@@ -4150,6 +4234,26 @@ export const register: Register = (on, options) => {
             {countPill('waiting', nWaiting, 'waiting')}
             {countPill('done', nDone, 'ready to archive')}
           </Box>
+          {/* v81 (Dec 15, 2026: "It says answer needed and then nothing needed
+              for me"): the count alone never said WHICH session was asking, and
+              its card can sit far down the list (least time left is on top), so
+              it looked like the session on screen. Name each one right here. */}
+          {!isWide && filter !== 'needs' && work.filter(r => r.bucket === 'needs').slice(0, 3).map(r => {
+            const link = r.link !== '' ? r.link : /^local_[\w-]+$/.test(r.id) ? 'claude://claude.ai/epitaxy/' + r.id : ''
+            return (
+              <Box key={'who-' + r.id} flexDirection="column" gap={0} paddingX={1} backgroundColor={C.white} borderStyle="round" borderColor={C.needs}>
+                <Text bold color={C.navy}>{r.title}</Text>
+                <Text size="caption" color={C.needsText}>{detail(r)}</Text>
+                <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+                  {link !== '' && solidButton('who-go-' + r.id, 'Answer it →', () => openSession($, link))}
+                  {/* v85: the way out when a card is wrong, whatever the reason.
+                      Same as On hold: it stays away until something new happens
+                      in that session. Not while the app has a question open. */}
+                  {!r.isRunning && r.appState !== 'needs_input' && colorButton('who-no-' + r.id, 'Nothing to answer', C.needs, C.white, C.needs, () => setHold($, r, true))}
+                </Box>
+              </Box>
+            )
+          })}
         </Box>
         <Box flexDirection="row" gap={1} paddingX={1} alignItems="center" flexWrap="wrap">
           <Box flexGrow={1}>
@@ -4263,13 +4367,39 @@ export const register: Register = (on, options) => {
             </Text>
           </Box>,
         )
+        // v79 (Dec 14, 2026: "it looks like the session is still in Fable... I don't
+        // know if it's running in Fable or if it's running in Opus fast mode"):
+        // "Hurry is on" is the click; the card now also says what the app really
+        // runs right now, and why it has not switched yet.
+        // Fast mode is read from the replies themselves once there is one since
+        // the press: the app's own setting can say otherwise.
+        const app = r.appSpeed
+        const appPick = modelPickOf(app?.model ?? '')
+        const isFastNow = r.burn !== undefined && r.burn.at > r.hurry.at ? r.burn.isFast : app?.fast === 'on'
+        const isLanded = appPick === 'opus' && isFastNow
+        if (app !== undefined && appPick !== '') {
+          const nowText = `Running now: ${PICK_NAME[appPick]}${isFastNow ? ' + fast' : appPick === 'opus' ? ', fast mode off' : ''}`
+          parts.push(tag('hurry-now-' + r.id, (isLanded ? '✓ ' : '⏳ ') + nowText, isLanded ? '#E8F5EE' : '#FFF4E5', isLanded ? '#1A7F4E' : '#8A4B00'))
+          if (!isLanded) {
+            const whyNot = appPick === 'opus' && r.fresh === undefined
+              ? 'On Opus, but fast mode is not on, so replies run at normal speed. The time saved and extra cost below count only once fast mode is on.'
+              : r.fresh !== undefined
+              ? (r.isRunning
+                ? 'Not switched yet: this is a long thread, so when Claude finishes the reply it is on, the thread is first shrunk to a summary, then moved to Opus + fast.'
+                : 'Not switched yet: the long thread is being shrunk to a summary first, then it moves to Opus + fast.')
+              : (r.isRunning
+                ? 'Not switched yet: the app makes the switch when the reply under way ends.'
+                : 'Not switched yet: it switches with Claude\'s next reply.')
+            notes.push({ text: whyNot, color: '#8A4B00' })
+          }
+        }
         const backTo = best !== undefined ? `Back to recommended (${PICK_NAME[best.want]})` : 'Back to recommended'
         parts.push(colorButton('hurry-off-' + r.id, backTo, H.line, '#FFFFFF', H.text, () => setHurry($, r, false)))
         notes.push({ text: talk.on, color: H.text })
         notes.push({ text: talk.onCost, color: H.text })
         if (r.hurryNo !== undefined && r.hurryNo !== '') {
           notes.push({ text: `Your Claude app has not made the switch yet (${r.hurryNo}). Gearshift keeps trying every few minutes; Hurry stays on.`, color: '#B42318' })
-        } else if (r.isRunning && r.burn !== undefined && !r.burn.isFast) {
+        } else if (r.isRunning && r.burn !== undefined && !r.burn.isFast && r.appSpeed === undefined) {
           // v43: the app holds a fast-mode switch until the reply under way ends.
           notes.push({ text: 'Fast mode starts with Claude\'s next reply: the app finishes the one under way first. Hurry stays on.', color: H.text })
         }
@@ -4392,7 +4522,7 @@ export const register: Register = (on, options) => {
       return (
         <Box key={'prog-' + r.id} flexDirection="column" gap={0} paddingX={1} backgroundColor={C.white} borderStyle="round" borderColor={C.line}>
           <Progress
-            label={`${r.title}: step progress`}
+            label="Step progress"
             value={nDone}
             max={total}
             valueText={`${nDone} of ${total} steps`}
@@ -4432,13 +4562,13 @@ export const register: Register = (on, options) => {
       const isNeeds = r.bucket === 'needs'
       const isDone = r.bucket === 'done'
       const zoneFill = isNeeds ? C.tintNeeds : isDone ? C.doneZone : C.tintWorking
-      // v50 (Swiss Boarding Pass): the left column says what the session is;
-      // the tinted right column ("action zone") says what to do, how far along
-      // it is, and holds the one button. Narrow panels and phones stack them.
+      // v87 (Dec 20, 2026): what the session is on top, the tinted "action zone"
+      // (what to do, how far along, the one button) in a full-width row beneath.
+      // As a narrow right column its wording made every card very tall.
       const zoneText = isNeeds ? (say !== '' ? 'What to do: ' + say : '') : isDone ? '' : say !== '' ? say : r.bucket === 'working' ? 'Claude is working on it. No steps listed yet.' : ''
       const total = pr?.steps.length ?? 0
       const zone = (
-        <Box key={'zone-' + r.id} flexDirection="column" gap={1} padding={1} backgroundColor={zoneFill} borderStyle="round" borderColor={zoneFill} width={isSplit ? '44%' : undefined}>
+        <Box key={'zone-' + r.id} flexDirection="column" gap={1} padding={1} backgroundColor={zoneFill} borderStyle="round" borderColor={zoneFill}>
           {isDone && (
             <Box flexDirection="row" gap={1} alignItems="center">
               {tag('check-' + r.id, '✓', C.doneGreen, C.white)}
@@ -4542,7 +4672,7 @@ export const register: Register = (on, options) => {
       )
       return (
         <Box key={'card-' + r.id} flexDirection="column" gap={1} paddingX={1} paddingY={1} borderStyle="round" borderColor={isDone ? C.doneGreen : C.navy} backgroundColor={isDone ? C.doneCard : C.white}>
-          <Box flexDirection={isSplit ? 'row' : 'column'} gap={1} alignItems={isSplit ? 'stretch' : undefined}>
+          <Box flexDirection="column" gap={1}>
             {info}
             {zone}
           </Box>
@@ -4827,6 +4957,9 @@ export const register: Register = (on, options) => {
 // For the tests only (tests/*.test.tsx): the parts with no engine in them, so
 // every case can be checked directly. Nothing else reads this.
 export const internals = {
+  liftWaitingParents,
+  pointsElsewhere,
+  plainText,
   FRESH_KEEP_TEXT,
   freshTo,
   freshJoin,
@@ -4854,6 +4987,7 @@ export const internals = {
   parseRecap,
   parseDid,
   guessLeft,
+  planSpent,
   needsEta,
   waitingOnUserNow,
   cutOffText,

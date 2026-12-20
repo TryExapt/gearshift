@@ -33,6 +33,10 @@ test('buckets: every session lands in exactly one of needs / working / done', as
     // v63: "Nothing right now." plus a note is still nothing for the user.
     ['nothing right now plus a note, still working', s(), 'Nothing right now. Re-uploading comes after I report back.', '⏳ Not yet: Claude is still working on the re-voice batch', true, false, 'working'],
     ['nothing right now plus a note, waiting on others', s(), 'Nothing right now. Short 9 is waiting on you, but its question is in its own session.', '⏳ Not yet: waiting on others', true, false, 'waiting'],
+    // v80 (Dec 14, 2026: "It says answer it, and there's nothing to answer"):
+    // "Nothing from this session." is nothing for the user too.
+    ['nothing from this session', s(), 'Nothing from this session.', '⏳ Not yet: waiting on Google', true, false, 'waiting'],
+    ['none needed from you', s(), 'None needed from you.', '⏳ Not yet: waiting on Google', true, false, 'waiting'],
     ['Nothing. (short form)', s(), 'Nothing.', '⏳ Not yet: waiting on Google', true, false, 'waiting'],
     ['a real to-do that mentions nothing later', s(), 'Paste the key, nothing else.', '⏳ Not yet: waiting on Google', true, false, 'needs'],
     ['a word that only starts with nothing', s(), 'Nothingburger check: paste the key.', '', true, false, 'needs'],
@@ -41,7 +45,7 @@ test('buckets: every session lands in exactly one of needs / working / done', as
     const got = I.bucketOf(sess, forYou, status, hasRecap, waitingNow)
     if (got !== want) throw new Error(`${name}: expected ${want}, got ${got}`)
   }
-  expect(cases.length).toBe(19)
+  expect(cases.length).toBe(21)
 })
 
 test('recap reading: only what Claude said after the user last wrote counts', async () => {
@@ -391,7 +395,7 @@ test('v70: the panel\'s own session is working whenever the app or its file says
   expect(I.bucketOf(own, 'Answer it', '⏳ Not yet: waiting on you', true, true)).toBe('working')
 })
 
-// v76 (Dec 11, 2026): a real plan from one session. Steps 1
+// v76 (Dec 11, 2026): a real plan with six steps. Steps 1
 // and 2 (3 and 10 min) were checked off together 13 min in; the panel charged
 // all 13 min to the 3-minute step, stretched the 105 min left by 2.5x and
 // showed 4 hrs 20 min. Claude's own sum was 1 hr 45 min.
@@ -428,7 +432,7 @@ test('time left: steps checked off together share the time, and one short step d
   expect(I.minutesLeft(r, t1)!).toBeLessThan(160)
 })
 
-// v78 (Dec 14, 2026): a real recap from one session. It stopped with
+// v78 (Dec 14, 2026): a real recap from a scheduled check. It stopped with
 // approved work not started; the card said "Answer it" with "It stopped before
 // finishing", which read as a contradiction with "Not yet: Claude still has…".
 test('v78: a stopped session whose last line says Claude still has work says so, and how to restart it', async () => {
@@ -449,4 +453,69 @@ test('v78: a stopped session whose last line says Claude still has work says so,
   expect(I.detail(stale)).toBe('It said it was still working but has gone quiet. Open it to check.')
   const plain = row('z', { isRunning: false, bucket: 'needs', forYou: '', status: '', hasRecap: true, progress: undefined })
   expect(I.detail(plain)).toBe('It stopped before finishing. Open it to check.')
+})
+
+test('v82: "still working" while its own side session runs is working, not needs you', () => {
+  const old = new Date(Date.now() - 41 * 60000).toISOString()
+  const parent = row('p', { isRunning: false, bucket: 'needs', forYou: '', status: '⏳ Not yet: Claude is still working on piece 0', hasRecap: true, progress: undefined, lastActivityAt: old, parentId: '' })
+  const child = row('c', { isRunning: true, appState: 'working', bucket: 'working', forYou: '', status: '', hasRecap: false, progress: undefined, parentId: 'p' })
+  const out = I.liftWaitingParents([parent, child])
+  expect(out[0]!.bucket).toBe('working')
+  expect(I.detail(out[0]!)).toBe('Its side session is doing this: piece 0. Nothing for you to do yet.')
+  // The side session stops: back to the old rule, so a really stuck session still asks.
+  const stopped = I.liftWaitingParents([out[0]!, { ...child, isRunning: false, appState: 'idle' }])
+  expect(stopped[0]!.bucket).toBe('needs')
+  expect(stopped[0]!.childWorking).toBe(undefined)
+  // A real question in the parent always stays needs you.
+  const asked = I.liftWaitingParents([{ ...parent, forYou: 'Pick a color.' }, child])
+  expect(asked[0]!.bucket).toBe('needs')
+})
+
+test('v84: "OK to archive" while its own side session runs is working, not ready to archive', () => {
+  const parent = row('p', { isRunning: false, appState: 'idle', bucket: 'done', forYou: 'Nothing right now.', status: '✅ OK to archive', hasRecap: true, progress: undefined, parentId: '' })
+  const child = row('c', { isRunning: true, appState: 'working', bucket: 'working', forYou: '', status: '', hasRecap: false, progress: undefined, parentId: 'p' })
+  const out = I.liftWaitingParents([parent, child])
+  expect(out[0]!.bucket).toBe('working')
+  expect(out[0]!.childWorking).toBe(true)
+  // The side session finishes: ready to archive again.
+  const after = I.liftWaitingParents([out[0]!, { ...child, isRunning: false, appState: 'idle' }])
+  expect(after[0]!.bucket).toBe('done')
+  expect(after[0]!.childWorking).toBe(undefined)
+})
+
+// v85 (Dec 16, 2026): the real recap behind "unable to stop it".
+test('v85: a to-do that only points at another session is not needs you', () => {
+  const real = 'Answer the card in the [lead session](#local_11111111-2222-3333-4444-555555555555).'
+  const status = '⏳ Not yet: waiting on the test and your answer in the lead session'
+  const idle = { ...s({ appState: 'idle' }), id: 'local_me' }
+  expect(I.bucketOf(idle, real, status, true)).toBe('waiting')
+  expect(I.bucketOf(idle, real, '⏳ Not yet: waiting on you', true)).toBe('waiting')
+  // A question really open in this session always counts.
+  expect(I.bucketOf({ ...idle, appState: 'needs_input' }, real, status, true)).toBe('needs')
+  const card = row('local_me', { isRunning: false, bucket: 'waiting', forYou: real, status, hasRecap: true, progress: undefined })
+  expect(I.detail(card)).toBe('Its question is in another session. Nothing to answer here.')
+  // Anything else to do, its own link, or no link: still needs you.
+  for (const t of [
+    real + ' Call Google.',
+    '- ' + real + ' - Pick a logo.',
+    'Answer the card in the [lead session](#local_a) and call Google.',
+    'Answer the card in [this session](#local_me).',
+    'Answer the card in the lead session.',
+    'Archive the [lead session](#local_a).',
+  ]) expect(I.bucketOf(idle, t, '⏳ Not yet: waiting on you', true)).toBe('needs')
+  // A link's address never shows on a card.
+  expect(I.detail({ ...card, bucket: 'needs', forYou: 'Archive the [lead session](#local_a).' })).toBe('Archive the lead session.')
+})
+
+// v86 (Dec 17, 2026: every working card said "All 4 steps done" and showed no
+// time or Hurry saving): a spent step list on a card that is still working
+// falls back to the quick AI read instead of showing 0 left.
+test('v86: a working card whose step list is all checked off still gets a time left', async () => {
+  const done = progress({ isWrapped: true, steps: [{ text: 'a', status: 'done', minutes: 5, startedAt: min(30), doneAt: min(20) }] })
+  const r = row('spent', { bucket: 'working', isRunning: false, progress: done, guess: { at: NOW, minutes: 20, steps: 2 } })
+  expect(I.planSpent(r)).toBe(true)
+  expect(I.fmtMinutes(I.rowMinutesLeft(r, NOW)!)).toBe('20 min')
+  expect(I.speedTalk(r, NOW, 'sonnet').time).toBe('Recommended speed: about 20 min left (rough guess).')
+  // A finished card (not working) is unchanged: nothing left.
+  expect(I.rowMinutesLeft({ ...r, bucket: 'done' }, NOW)).toBe(0)
 })

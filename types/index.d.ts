@@ -48,12 +48,16 @@ export type SessionRow = {
   auto?: { step: string; model: string; no?: string }
   /** v38: the user pressed Hurry: the model they chose (Opus + fast mode); the panel never switches it back. */
   hurry?: { model: string; at: number }
+  /** v79: what the app itself last reported (model and fast mode), never overlaid by a click. */
+  appSpeed?: { model: string; fast: string }
   /** v71: a fresh start is under way before a switch: when it was set up, and what it switches to. */
   fresh?: { at: number; to: string }
   /** v44: the app refused to put a Hurry session on Opus or fast mode (its words); the panel keeps trying. */
   hurryNo?: string
   /** v44: how many tokens this session has been using, from its own transcript, for the cost estimate. */
   burn?: Burn
+  /** v82: says "still working" while a side session it started is running. */
+  childWorking?: boolean
   /** v48: the app still holds this session's Claude process (list_sessions live). */
   isLive?: boolean
   /** v48: when the panel restarted this session after Claude was reopened. */

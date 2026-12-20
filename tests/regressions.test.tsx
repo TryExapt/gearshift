@@ -113,3 +113,23 @@ test('v74: a "needs you" card turns "working" within 20 seconds of its session s
   for (let i = 0; i < 80 && bucket() !== 'working'; i++) await pause()
   expect(bucket()).toBe('working')
 })
+
+test("v83: the panel's own card leaves needs-you once the question is answered", SLOW, async ($, on) => {
+  const app = fakeApp([{ id: 'local_me', title: 'Own session', state: 'working' }])
+  const rows = [row('local_me', { title: 'Own session', isRunning: false, appState: 'needs_input', bucket: 'needs', forYou: 'Claude asked you something. Open it to answer.', progress: undefined })]
+  // The app leaves the panel's own session out of its list.
+  const handle = (e: any) => (String(e.tool).endsWith('list_sessions') ? ({ result: { text: '[]' } } as any) : app.handle(String(e.session_id) === 'self' ? { ...e, session_id: 'local_me' } : e))
+  on('session.id', () => ({ value: 'cli-1' }) as any)
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'Mon Dec 21' }] }) as any)
+  const files = { '/AppData/Local/Claude-Data/claude-code-sessions/a/b/local_me.json': JSON.stringify({ sessionId: 'local_me', cliSessionId: 'cli-1', title: 'Own session', lastActivityAt: NOW }) }
+  const w = world(on, { app: { handle }, files, store: { 'shared-snapshot': shared(rows), 'latest-code': CODE } })
+  const ui = await start($)
+  await until(ui, { key: 'card-local_me' })
+  for (let i = 0; i < 3; i++) {
+    await w.clock.advance(5_000)
+    await settle()
+  }
+  const saved = (w.store.get('shared-snapshot') as any).rows.find((r: any) => r.id === 'local_me')
+  expect(saved.bucket).toBe('working')
+  await ui.unmount()
+})
