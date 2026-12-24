@@ -31,7 +31,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 88
+const CODE_VERSION = 89
 // v77 (Dec 11, 2026: "it says needs an answer, but there is nothing to answer"):
 // the app-state check runs every 5 seconds (it reads only the app list), so a
 // card leaves "needs you" within seconds of the user answering it, not up to 20.
@@ -1195,7 +1195,11 @@ async function syncFromShared($: EngineInterface): Promise<void> {
   const snap = await read($, snapshot)
   const isNewer =
     shared !== undefined &&
-    !isLocked('refresh', REFRESH_LOCK_MS) &&
+    // v89 (Dec 23, 2026: an archived session kept coming back as "ready to
+    // archive"): a refresh stuck in a session that went quiet kept this panel
+    // from ever taking another panel's newer list. A list checked after this
+    // panel's own refresh began is always taken.
+    (!isLocked('refresh', REFRESH_LOCK_MS) || (refreshListedAt > 0 && shared.checkedAt > refreshListedAt)) &&
     (shared.checkedAt > snap.checkedAt || (shared.checkedAt === snap.checkedAt && (shared.rev ?? 0) > (snap.rev ?? 0)))
   if (!isNewer && Boolean(snap.isOutdated) === isOutdated) return
   // v43 (Dec 5, 2026: "I just saw it automatically get out of hurry mode
@@ -3528,8 +3532,21 @@ export async function quickStateCheck($: EngineInterface): Promise<void> {
   }
   const moves = new Map<string, { isRunning: boolean; appState: string; bucket: string }>()
   let hasStopped = false
+  // v89: a card the open list no longer has (archived in the app, or by
+  // another panel) gets a full check right away, instead of staying on screen
+  // until the next one. Only for cards newer than the list's oldest entry, so a
+  // session merely past the list's 60 is not mistaken for archived. An empty
+  // list (the app gave nothing back) proves nothing.
+  const oldest = list.reduce((m, s) => {
+    const t = Date.parse(String(s.lastActivityAt ?? ''))
+    return Number.isFinite(t) && t < m ? t : m
+  }, Infinity)
   for (const r of snap.rows) {
     const s = byId.get(r.id)
+    if (!s && list.length > 0 && !r.isArchived && r.id !== myId && (list.length < 60 || Date.parse(r.lastActivityAt) > oldest)) {
+      hasStopped = true
+      continue
+    }
     if (!s || r.isArchived) continue
     const appState = typeof s.state === 'string' ? s.state : ''
     const isRunning = Boolean(s.isRunning)
@@ -3562,6 +3579,8 @@ export async function quickStateCheck($: EngineInterface): Promise<void> {
 
 let earlyFails = 0
 let isRetryWaiting = false
+// v89: when the running refresh asked the app for the session list (0 = none running).
+let refreshListedAt = 0
 async function refresh($: EngineInterface, isForced = true): Promise<void> {
   try {
     isDemo = (await $.store.get(DEMO_KEY)) === true
@@ -3587,6 +3606,12 @@ async function refresh($: EngineInterface, isForced = true): Promise<void> {
   if (lock === 0) return
   try {
     await upd($, s => ({ ...s, isLoading: true }))
+    // v89: the list is as old as the moment it was asked for, not the moment
+    // this refresh finished. A refresh that stalled (its session went quiet)
+    // used to stamp its old list with the finish time, so every other panel
+    // took it as the newest and archived sessions came back.
+    const listedAt = await $.clock.now()
+    refreshListedAt = listedAt
     // Two smaller asks: a single big one (300 sessions) comes back too long and
     // the app saves it to a file instead of returning it.
     let openList: any[]
@@ -3736,9 +3761,19 @@ async function refresh($: EngineInterface, isForced = true): Promise<void> {
     await settleHolds($, rows)
     // A newer refresh took over (this one ran too long): its list wins.
     if (!hasLock('refresh', lock)) return
+    // v89: another panel checked after this one asked: its list is newer. Take it
+    // instead of writing this older one over it.
+    const newerShared = await readShared($)
+    if (newerShared !== undefined && newerShared.checkedAt > listedAt) {
+      note('refresh dropped: another panel has a newer list')
+      dropLock('refresh', lock)
+      refreshListedAt = 0
+      await syncFromShared($)
+      return
+    }
     const marked = stamp(rows)
     queueFable(marked, now)
-    await upd($, s => ({ rows: stamp(marked), checkedAt: now, error: '', isLoading: false, unread, isOutdated: s.isOutdated }))
+    await upd($, s => ({ rows: stamp(marked), checkedAt: listedAt, error: '', isLoading: false, unread, isOutdated: s.isOutdated }))
     note(`refreshed: ${rows.length} sessions, ${recaps} recaps read, ${unread} unreadable, ${aiQueue.size} to read with AI`)
     await publish($)
     void autoResume($)
@@ -3785,6 +3820,7 @@ async function refresh($: EngineInterface, isForced = true): Promise<void> {
       }
     }
   } finally {
+    if (hasLock('refresh', lock)) refreshListedAt = 0
     dropLock('refresh', lock)
   }
 }
