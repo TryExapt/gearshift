@@ -29,6 +29,8 @@ With several sessions running, it is easy to lose track of which one is waiting 
 
 A **Sort by time left** toggle above the list puts the sessions closest to done first (**Shortest first**) or the longest jobs first (**Longest first**). Every panel remembers your choice.
 
+![The Sort by time left toggle, with Longest first selected](docs/sort-toggle.png)
+
 No more digging through tabs to find the one that needs you. If a session is listed there and you have nothing to answer, press **Nothing to answer**: it goes under **on hold** until something new happens in it.
 
 **On hold:** a session that is waiting on someone else (a client, a reviewer) is not really working. Press **⏸ On hold** on its card and it leaves the list and the counts. It is one click away under **on hold**, and it comes back by itself as soon as something new happens in it.
