@@ -277,3 +277,26 @@ test('v57: a finished session started from a phone or claude.ai offers "Open it 
   expect((await ui.find({ type: 'Text', text: /^Archive it$/ }))?.text).toBe('Archive it')
   await ui.unmount()
 })
+
+test('v88: the sort toggle flips the card order, is remembered, and reaches the other panels', SLOW, async ($, on) => {
+  const tail = (n: number) => progress({ steps: [{ text: 'Now', status: 'now', minutes: n, startedAt: NOW }] })
+  const rows = [row('quick', { progress: tail(5) }), row('slow', { progress: tail(40) })]
+  const w = world(on, { store: { 'shared-snapshot': shared(rows), 'latest-code': CODE } })
+  const ui = await start($)
+  await until(ui, { key: 'card-slow' })
+  const order = async () => {
+    const all = (await ui.findAll({ type: 'Text', text: /^Session (quick|slow)$/ })) as any[]
+    return all.map(n => String(n.text).replace('Session ', '')).join(',')
+  }
+  expect(await order()).toBe('quick,slow')
+  expect(await ui.find({ key: 'sort-long' })).toBeDefined()
+  await ui.press({ key: 'sort-long' })
+  for (let i = 0; i < 80 && (await order()) !== 'slow,quick'; i++) await new Promise(r => (globalThis as any).setTimeout(r, 15))
+  expect(await order()).toBe('slow,quick')
+  expect(w.store.get('sort-longest')).toBe(true)
+  await ui.press({ key: 'sort-short' })
+  for (let i = 0; i < 80 && (await order()) !== 'quick,slow'; i++) await new Promise(r => (globalThis as any).setTimeout(r, 15))
+  expect(await order()).toBe('quick,slow')
+  expect(w.store.get('sort-longest')).toBe(false)
+  await ui.unmount()
+})

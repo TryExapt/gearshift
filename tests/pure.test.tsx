@@ -519,3 +519,16 @@ test('v86: a working card whose step list is all checked off still gets a time l
   // A finished card (not working) is unchanged: nothing left.
   expect(I.rowMinutesLeft({ ...r, bucket: 'done' }, NOW)).toBe(0)
 })
+
+test('order v88: the sort toggle flips the timed cards; no time and finished stay at the bottom', async () => {
+  const tail = (n: number) => progress({ steps: [{ text: 'Now', status: 'now', minutes: n, startedAt: NOW }] })
+  const rows = [
+    row('done', { bucket: 'done', isRunning: false }),
+    row('long', { progress: tail(40) }),
+    row('none', { progress: undefined }),
+    row('short', { progress: tail(5) }),
+    row('mid', { progress: tail(15) }),
+  ] as any
+  expect(I.sortOut(rows, NOW, [], false).work.map((r: any) => r.id).join(',')).toBe('short,mid,long,none,done')
+  expect(I.sortOut(rows, NOW, [], true).work.map((r: any) => r.id).join(',')).toBe('long,mid,short,none,done')
+})

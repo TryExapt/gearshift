@@ -31,7 +31,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 87
+const CODE_VERSION = 88
 // v77 (Dec 11, 2026: "it says needs an answer, but there is nothing to answer"):
 // the app-state check runs every 5 seconds (it reads only the app list), so a
 // card leaves "needs you" within seconds of the user answering it, not up to 20.
@@ -1181,6 +1181,7 @@ async function publish($: EngineInterface): Promise<void> {
 // Takes the shared list when it is newer than this panel's own, and notices
 // when another panel runs newer code than this one.
 async function syncFromShared($: EngineInterface): Promise<void> {
+  await loadSortOrder($)
   if (isDemo) return
   let isOutdated = false
   try {
@@ -3876,6 +3877,27 @@ async function setFilter($: EngineInterface, bucket: string): Promise<void> {
   })
 }
 
+// v88: least or most time left first. Saved in the store (every panel and every
+// restart keeps it) and mirrored in the panel's own state for drawing.
+const SORT_KEY = 'sort-longest'
+async function setSortOrder($: EngineInterface, isLongestFirst: boolean): Promise<void> {
+  await update($, panel, p => ({ ...p, expanded: { ...p.expanded, [SORT_KEY]: isLongestFirst } }))
+  try {
+    await $.store.set(SORT_KEY, isLongestFirst)
+  } catch (err) {
+    note('sort order save failed: ' + String(err))
+  }
+}
+async function loadSortOrder($: EngineInterface): Promise<void> {
+  try {
+    const v = (await $.store.get(SORT_KEY)) === true
+    const p = await read($, panel)
+    if ((p.expanded[SORT_KEY] === true) !== v) await update($, panel, x => ({ ...x, expanded: { ...x.expanded, [SORT_KEY]: v } }))
+  } catch (err) {
+    note('sort order read failed: ' + String(err))
+  }
+}
+
 async function showMoreArchived($: EngineInterface): Promise<void> {
   await update($, panel, p => ({ ...p, libraryShown: p.libraryShown + 10 }))
 }
@@ -3894,6 +3916,7 @@ function setUp($: EngineInterface, why: string): void {
   if (isSetUp) return
   isSetUp = true
   note('setUp from ' + why)
+  void loadSortOrder($)
   $.command
     .register({ name: 'gearshift', description: 'Open Gearshift: every session, one glance, one next step. "/gearshift demo" shows three sample sessions for screen recordings; "/gearshift demo off" goes back.' })
     .then(() => note('command registered'))
@@ -3959,7 +3982,7 @@ async function statusReport($: EngineInterface): Promise<string> {
 
 type AutoGroup = { title: string; runs: SessionRow[] }
 
-function sortOut(rows: SessionRow[], now: number, fixedTitles: string[] = cfg.scheduledTitles): {
+function sortOut(rows: SessionRow[], now: number, fixedTitles: string[] = cfg.scheduledTitles, isLongestFirst = false): {
   work: SessionRow[]
   older: SessionRow[]
   autos: AutoGroup[]
@@ -4030,11 +4053,23 @@ function sortOut(rows: SessionRow[], now: number, fixedTitles: string[] = cfg.sc
   // every working card whatever its time. Now time left alone decides, across
   // needs-you and working; a tie puts needs-you first; finished cards last.
   const isDoneRow = (r: SessionRow) => r.bucket === 'done'
+  // v88 (Dec 23, 2026: "a little toggle switch ... between shortest to longest
+  // or longest to shortest"): the sort button flips the time order. Cards with
+  // no estimate stay after the timed ones and finished cards stay at the bottom
+  // either way; only the order of the timed cards turns around.
   const leftOf = (r: SessionRow) => (isDoneRow(r) ? 0 : rowMinutesLeft(r, now) ?? Infinity)
+  const byTime = (a: SessionRow, b: SessionRow) => {
+    const x = leftOf(a)
+    const y = leftOf(b)
+    if (x === y) return 0
+    if (x === Infinity) return 1
+    if (y === Infinity) return -1
+    return isLongestFirst ? y - x : x - y
+  }
   work.sort(
     (a, b) =>
       Number(isDoneRow(a)) - Number(isDoneRow(b)) ||
-      leftOf(a) - leftOf(b) ||
+      byTime(a, b) ||
       (ORDER[a.bucket] ?? 9) - (ORDER[b.bucket] ?? 9) ||
       Number(b.isPinned) - Number(a.isPinned) ||
       (Date.parse(b.lastActivityAt) || 0) - (Date.parse(a.lastActivityAt) || 0),
@@ -4154,7 +4189,8 @@ export const register: Register = (on, options) => {
     const isWide = cols >= 90
     const isWidget = props.placement === 'widget'
 
-    const { work, older, autos, archived, ideas, holds } = sortOut(snap.rows, now)
+    const isLongestFirst = ui.expanded[SORT_KEY] === true
+    const { work, older, autos, archived, ideas, holds } = sortOut(snap.rows, now, cfg.scheduledTitles, isLongestFirst)
     const titleById = new Map(snap.rows.map(r => [r.id, r.title] as [string, string]))
     const count = (b: string) => work.filter(r => r.bucket === b).length
     const nNeeds = count('needs')
@@ -4687,6 +4723,25 @@ export const register: Register = (on, options) => {
       </Text>
     )
 
+    // v88: the sort toggle. Two halves; the one in use is solid blue.
+    const sortToggle = () => (
+      <Box key="sort-toggle" flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+        <Text size="caption" color={C.caption}>Sort by time left:</Text>
+        {isLongestFirst
+          ? colorButton('sort-short', 'Shortest first', C.needs, C.white, C.needs, () => setSortOrder($, false))
+          : solidButton('sort-short', 'Shortest first', () => setSortOrder($, false))}
+        {isLongestFirst
+          ? solidButton('sort-long', 'Longest first', () => setSortOrder($, true))
+          : colorButton('sort-long', 'Longest first', C.needs, C.white, C.needs, () => setSortOrder($, true))}
+      </Box>
+    )
+    const listTitle = (text: string) => (
+      <Box key={'lt-' + text} flexDirection="row" gap={1} alignItems="center" justifyContent="space-between" flexWrap="wrap">
+        {sectionTitle(text)}
+        {sortToggle()}
+      </Box>
+    )
+
     const autoRow = (a: AutoGroup) => {
       const latest = a.runs[0]
       const older = a.runs.slice(1).map(r => r.id)
@@ -4925,7 +4980,7 @@ export const register: Register = (on, options) => {
           {header}
           <Box flexDirection="row" gap={2} alignItems="flex-start">
             <Box flexDirection="column" gap={1} width="60%">
-              {sectionTitle('Needs you')}
+              {listTitle('Needs you')}
               {actNow.length === 0 && <Text color={C.navy}>Nothing needs you right now.</Text>}
               {actNow.map(r => card(r, 4))}
             </Box>
@@ -4944,7 +4999,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column" gap={1}>
         {header}
-        {sectionTitle('Your work sessions')}
+        {listTitle('Your work sessions')}
         {emptyWork}
         {shown.map(r => card(r, 2))}
         {extras}
