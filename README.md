@@ -4,6 +4,12 @@
 
 Gearshift is a side panel for people who run several Claude Code sessions at once. It helps with two everyday problems.
 
+![Gearshift panel showing sample sessions: one needs you, one working, one ready to archive](docs/screenshot.png)
+
+**Quick install** (Claude Code 2.1.335 or newer): `/plugin install gearshift --marketplace TryExapt/gearshift`, then type `/gearshift` in the desktop app's Code tab. More under [Install](#install).
+
+If Gearshift saves you time, a ⭐ star on this page helps other Claude Code users find it.
+
 ## 1. "Is it worth paying more to finish faster?"
 
 Every session that is still working gets a **Hurry** button. Before you press it, Gearshift shows both options side by side:
@@ -21,6 +27,8 @@ With several sessions running, it is easy to lose track of which one is waiting 
 - **Working:** Claude is still busy, with its step and about how long is left.
 - **Done:** finished and ready to archive.
 
+A **Sort by time left** toggle above the list puts the sessions closest to done first (**Shortest first**) or the longest jobs first (**Longest first**). Every panel remembers your choice.
+
 No more digging through tabs to find the one that needs you. If a session is listed there and you have nothing to answer, press **Nothing to answer**: it goes under **on hold** until something new happens in it.
 
 **On hold:** a session that is waiting on someone else (a client, a reviewer) is not really working. Press **⏸ On hold** on its card and it leaves the list and the counts. It is one click away under **on hold**, and it comes back by itself as soon as something new happens in it.
@@ -28,9 +36,6 @@ No more digging through tabs to find the one that needs you. If a session is lis
 ## Also: the right model for each job
 
 Gearshift reads what each session is doing and recommends the model that fits it, with a one-line reason and a button to switch. It never switches by itself unless you turn that on in the settings, and even then it never moves a session off Fable by itself.
-
-![Gearshift panel](docs/screenshot.png)
-<!-- Screenshot placeholder: add docs/screenshot.png -->
 
 ## Install
 
