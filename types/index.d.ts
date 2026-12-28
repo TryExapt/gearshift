@@ -24,6 +24,8 @@ export type SessionRow = {
   did?: string[]
   /** v55: rough time left from a quick AI read, for sessions with no step list. */
   guess?: { at: number; minutes: number; steps: number }
+  /** v90: two plain sentences for the roll call (what the session is for, where it stands), from a quick AI read. `act` is the session's last activity when it was written. */
+  summary?: { at: number; act: string; text: string }
   /** v33: the user set this session aside in the Ideas folder. */
   isIdea?: boolean
   /** v65: the user put this session on hold (it waits on someone else). */

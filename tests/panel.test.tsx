@@ -286,7 +286,12 @@ test('v88: the sort toggle flips the card order, is remembered, and reaches the 
   await until(ui, { key: 'card-slow' })
   const order = async () => {
     const all = (await ui.findAll({ type: 'Text', text: /^Session (quick|slow)$/ })) as any[]
-    return all.map(n => String(n.text).replace('Session ', '')).join(',')
+    // v90: each name is drawn twice, in the roll call and then on its card.
+    // Both lists must be in the same order; the card half is what is compared.
+    const names = all.map(n => String(n.text).replace('Session ', ''))
+    const half = names.length / 2
+    expect(names.slice(0, half).join(',')).toBe(names.slice(half).join(','))
+    return names.slice(half).join(',')
   }
   expect(await order()).toBe('quick,slow')
   expect(await ui.find({ key: 'sort-long' })).toBeDefined()

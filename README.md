@@ -33,6 +33,8 @@ A **Sort by time left** toggle above the list puts the sessions closest to done 
 
 No more digging through tabs to find the one that needs you. If a session is listed there and you have nothing to answer, press **Nothing to answer**: it goes under **on hold** until something new happens in it.
 
+**Roll call:** between the counts and the cards, one line per open session: its name, two plain sentences on what it is for and where it stands, its model and its time left. The totals sit on top: how many sessions, how long until all are done, and all the work added up. **Hide the list** folds it down to the totals.
+
 **On hold:** a session that is waiting on someone else (a client, a reviewer) is not really working. Press **⏸ On hold** on its card and it leaves the list and the counts. It is one click away under **on hold**, and it comes back by itself as soon as something new happens in it.
 
 ## Also: the right model for each job
@@ -67,7 +69,7 @@ Open `/config` and find Gearshift. A new install is careful: it recommends, and 
 | Ask Claude for step times | Off | Adds one line to Claude's instructions asking for minutes per step, for a better time left. |
 | Ask Claude for a status line | On | Adds one line asking Claude to end each reply with a short "Status:" line Gearshift reads. |
 | Scheduled task titles | Empty | Titles to fold away as automatic tasks. Titles shared by 3 or more open sessions are found by themselves. |
-| Quick AI reads | On | Small, low-cost model calls on your own Claude account for where an old session stands, rough time left and the best model. Off: no model calls at all. |
+| Quick AI reads | On | Small, low-cost model calls on your own Claude account for where an old session stands, the roll call's two-sentence summaries, rough time left and the best model. Off: no model calls at all. |
 
 If a value in your settings file is the wrong kind (for example text where on/off is expected), Claude Code refuses to load the mod and names the setting. Fix it in `/config`.
 
