@@ -133,3 +133,13 @@ test("v83: the panel's own card leaves needs-you once the question is answered",
   expect(saved.bucket).toBe('working')
   await ui.unmount()
 })
+
+test('v93: with no other session open the app says "No other sessions found" in words; the refresh still finishes', SLOW, async ($, on) => {
+  const app = fakeApp([], { emptyWords: 'No other sessions found.' })
+  const w = world(on, { app, store: { 'latest-code': CODE } })
+  const ui = await start($)
+  for (let i = 0; i < 80 && w.store.get('shared-snapshot') === undefined; i++) await pause()
+  expect(w.store.get('shared-snapshot')).toBeDefined()
+  expect(await ui.find({ text: /can't read/ })).toBeUndefined()
+  await ui.unmount()
+})

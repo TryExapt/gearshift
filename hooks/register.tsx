@@ -31,7 +31,7 @@ const SHARED_KEY = 'shared-snapshot'
 const IDEAS_KEY = 'ideas'
 // Raise this on every change to the panel's code: older panels then say
 // "Quit and reopen Claude" so nobody reads numbers from an old copy.
-const CODE_VERSION = 92
+const CODE_VERSION = 93
 // v77 (Dec 11, 2026: "it says needs an answer, but there is nothing to answer"):
 // the app-state check runs every 5 seconds (it reads only the app list), so a
 // card leaves "needs you" within seconds of the user answering it, not up to 20.
@@ -1664,6 +1664,11 @@ async function listSessions($: EngineInterface, args: { include_archived: boolea
   if (denied) throw new Error(String(denied))
   const raw = textOf(listed)
   const start = raw.indexOf('[')
+  // v93 (Dec 28, 2026: "Why does this session say waiting when it's working?"):
+  // with no other session open the app answers in words ("No other sessions
+  // found"), not []. That threw, every refresh failed, and the panel's own
+  // card kept its old "waiting on" recap while the session worked.
+  if (start < 0 && /\bno\b[^.]*\bsessions?\b/i.test(raw)) return []
   if (start < 0) throw new Error("The session list came back in a form the panel can't read: " + raw.slice(0, 120))
   const parsed: unknown = JSON.parse(raw.slice(start))
   if (!Array.isArray(parsed)) throw new Error('The session list came back empty or unreadable.')
